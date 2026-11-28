@@ -1,0 +1,486 @@
+{
+  "slug": "humerus-left",
+  "version": 3,
+  "title": {
+    "ar": "عظم العضد الأيسر",
+    "en": "Left humerus",
+    "la": "Humerus sinister"
+  },
+  "source_object": "Humerus.l",
+  "label_parent": "Humerus.r",
+  "mirror_labels_x": true,
+  "subdivision_levels": 2,
+  "part_id": "humerus_l",
+  "part_name": {
+    "ar": "عظم العضد",
+    "en": "Humerus",
+    "la": "Humerus"
+  },
+  "side": "left",
+  "attribution": "Model: Z-Anatomy (Gauthier Kervyn, LluisV), CC BY-SA 4.0, based on BodyParts3D (c) The Database Center for Life Science, CC BY-SA 2.1 JP. Modified (subdivision, recentred, landmarks, muscle attachment areas, landmark regions, baked shading) by Stagiaire, CC BY-SA 4.0.",
+  "attachments": {
+    "collection": "2: Muscular insertions",
+    "parent": "Humerus.l",
+    "kinds": {
+      "o": "origin",
+      "e": "insertion"
+    },
+    "info": {
+      "Supraspinatus muscle": {
+        "id": "supraspinatus",
+        "name": {
+          "en": "Supraspinatus",
+          "la": "M. supraspinatus"
+        },
+        "def": {
+          "en": "Inserts on the superior facet of the greater tubercle. Suprascapular nerve (C5-C6). Starts abduction (first 15 degrees); rotator cuff."
+        }
+      },
+      "Infraspinatus muscle": {
+        "id": "infraspinatus",
+        "name": {
+          "en": "Infraspinatus",
+          "la": "M. infraspinatus"
+        },
+        "def": {
+          "en": "Inserts on the middle facet of the greater tubercle. Suprascapular nerve (C5-C6). Lateral rotation of the arm; rotator cuff."
+        }
+      },
+      "Teres minor muscle": {
+        "id": "teres_minor",
+        "name": {
+          "en": "Teres minor",
+          "la": "M. teres minor"
+        },
+        "def": {
+          "en": "Inserts on the inferior facet of the greater tubercle. Axillary nerve (C5-C6). Lateral rotation of the arm; rotator cuff."
+        }
+      },
+      "Subscapularis muscle": {
+        "id": "subscapularis",
+        "name": {
+          "en": "Subscapularis",
+          "la": "M. subscapularis"
+        },
+        "def": {
+          "en": "Inserts on the lesser tubercle. Upper and lower subscapular nerves (C5-C7). Medial rotation of the arm; rotator cuff."
+        }
+      },
+      "Pectoralis major muscle": {
+        "id": "pectoralis_major",
+        "name": {
+          "en": "Pectoralis major",
+          "la": "M. pectoralis major"
+        },
+        "def": {
+          "en": "Inserts on the lateral lip of the intertubercular groove. Medial and lateral pectoral nerves (C5-T1). Adducts and medially rotates the arm."
+        }
+      },
+      "Deltoid muscle": {
+        "id": "deltoid",
+        "name": {
+          "en": "Deltoid",
+          "la": "M. deltoideus"
+        },
+        "def": {
+          "en": "Inserts on the deltoid tuberosity. Axillary nerve (C5-C6). Abducts the arm (15-90 degrees); anterior fibres flex, posterior fibres extend."
+        }
+      },
+      "Brachialis muscle": {
+        "id": "brachialis",
+        "name": {
+          "en": "Brachialis",
+          "la": "M. brachialis"
+        },
+        "def": {
+          "en": "Arises from the distal half of the anterior surface of the humerus. Musculocutaneous nerve (C5-C6). Main flexor of the elbow."
+        }
+      },
+      "Brachioradialis muscle": {
+        "id": "brachioradialis",
+        "name": {
+          "en": "Brachioradialis",
+          "la": "M. brachioradialis"
+        },
+        "def": {
+          "en": "Arises from the upper part of the lateral supracondylar ridge. Radial nerve (C5-C6). Flexes the elbow, strongest in mid-pronation."
+        }
+      },
+      "Extensor carpi radialis longus": {
+        "id": "ecrl",
+        "name": {
+          "en": "Extensor carpi radialis longus",
+          "la": "M. extensor carpi radialis longus"
+        },
+        "def": {
+          "en": "Arises from the lower part of the lateral supracondylar ridge. Radial nerve (C6-C7). Extends and abducts the wrist."
+        }
+      },
+      "Common extensor tendon": {
+        "id": "common_extensor",
+        "name": {
+          "en": "Common extensor origin",
+          "la": "Tendo communis extensorum"
+        },
+        "def": {
+          "en": "Lateral epicondyle: extensor carpi radialis brevis, extensor digitorum, extensor digiti minimi and extensor carpi ulnaris. Radial / posterior interosseous nerve. Site of tennis elbow."
+        }
+      },
+      "Common flexor tendon": {
+        "id": "common_flexor",
+        "name": {
+          "en": "Common flexor origin",
+          "la": "Tendo communis flexorum"
+        },
+        "def": {
+          "en": "Medial epicondyle: pronator teres, flexor carpi radialis, palmaris longus, flexor digitorum superficialis and flexor carpi ulnaris. Median nerve (FCU: ulnar). Site of golfer's elbow."
+        }
+      },
+      "Pronator teres": {
+        "id": "pronator_teres",
+        "name": {
+          "en": "Pronator teres (humeral head)",
+          "la": "M. pronator teres"
+        },
+        "def": {
+          "en": "Humeral head arises just above the medial epicondyle. Median nerve (C6-C7). Pronates the forearm; weak elbow flexor."
+        }
+      },
+      "Lateral head of triceps brachii": {
+        "id": "triceps_lateral",
+        "name": {
+          "en": "Triceps, lateral head",
+          "la": "Caput laterale m. tricipitis brachii"
+        },
+        "def": {
+          "en": "Arises from the posterior surface of the humerus above the radial groove. Radial nerve (C6-C8). Extends the elbow."
+        }
+      },
+      "Medial head of triceps brachii": {
+        "id": "triceps_medial",
+        "name": {
+          "en": "Triceps, medial head",
+          "la": "Caput mediale m. tricipitis brachii"
+        },
+        "def": {
+          "en": "Arises from the posterior surface of the humerus below the radial groove. Radial nerve (C6-C8). Extends the elbow."
+        }
+      },
+      "Anconeus muscle": {
+        "id": "anconeus",
+        "name": {
+          "en": "Anconeus",
+          "la": "M. anconeus"
+        },
+        "def": {
+          "en": "Arises from the posterior surface of the lateral epicondyle. Radial nerve (C7-C8). Assists elbow extension and steadies the joint."
+        }
+      }
+    }
+  },
+  "landmarks": [
+    {
+      "id": "head",
+      "label": "Head of humerus",
+      "r": 0.016,
+      "name": {
+        "ar": "رأس العضد",
+        "en": "Head",
+        "la": "Caput humeri"
+      },
+      "def": {
+        "ar": "سطح مفصلي أملس نصف كروي، يتمفصل مع التجويف الحقّاني للكتف (مفصل الكتف).",
+        "en": "Smooth, hemispherical articular surface; articulates with the glenoid cavity of the scapula (shoulder joint)."
+      },
+      "region": {
+        "type": "cartilage"
+      }
+    },
+    {
+      "id": "anatomical_neck",
+      "label": "Anatomical neck of humerus",
+      "r": 0.009,
+      "name": {
+        "ar": "العنق التشريحي",
+        "en": "Anatomical neck",
+        "la": "Collum anatomicum"
+      },
+      "def": {
+        "ar": "تضيّق خفيف يحيط بالرأس مباشرة، وتتصل به محفظة مفصل الكتف.",
+        "en": "Slight constriction just around the head; the shoulder joint capsule attaches here."
+      },
+      "region": {
+        "type": "border",
+        "of": "head",
+        "width": 0.0045
+      }
+    },
+    {
+      "id": "surgical_neck",
+      "label": "Surgical neck of humerus",
+      "r": 0.011,
+      "name": {
+        "ar": "العنق الجراحي",
+        "en": "Surgical neck",
+        "la": "Collum chirurgicum"
+      },
+      "def": {
+        "ar": "الجزء الضيق تحت الحدبتين، موضع شائع للكسور، ويجاوره العصب الإبطي والأوعية المنعطفة العضدية الخلفية.",
+        "en": "Narrow part below the tubercles; a common fracture site, related to the axillary nerve and posterior circumflex humeral vessels."
+      },
+      "region": {
+        "type": "band",
+        "half": 0.0065,
+        "limit": 0.05
+      }
+    },
+    {
+      "id": "greater_tubercle",
+      "label": "Greater tubercle",
+      "r": 0.011,
+      "name": {
+        "ar": "الحدبة الكبرى",
+        "en": "Greater tubercle",
+        "la": "Tuberculum majus"
+      },
+      "def": {
+        "ar": "بروز وحشي، ترتكز عليه فوق الشوكية وتحت الشوكية والمدوّرة الصغرى.",
+        "en": "Lateral projection; insertion of supraspinatus, infraspinatus and teres minor."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.016
+      }
+    },
+    {
+      "id": "lesser_tubercle",
+      "label": "Lesser tubercle",
+      "r": 0.009,
+      "name": {
+        "ar": "الحدبة الصغرى",
+        "en": "Lesser tubercle",
+        "la": "Tuberculum minus"
+      },
+      "def": {
+        "ar": "بروز أمامي، ترتكز عليه العضلة تحت الكتفية.",
+        "en": "Anterior projection; insertion of subscapularis."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0085
+      }
+    },
+    {
+      "id": "intertubercular_groove",
+      "label": "Intertubercular sulcus",
+      "r": 0.008,
+      "name": {
+        "ar": "الأخدود بين الحدبتين",
+        "en": "Intertubercular groove",
+        "la": "Sulcus intertubercularis"
+      },
+      "def": {
+        "ar": "أخدود بين الحدبتين، يمر فيه وتر الرأس الطويل للعضلة ذات الرأسين.",
+        "en": "Groove between the tubercles; carries the tendon of the long head of biceps brachii."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0045,
+        "stretch": [
+          1,
+          1,
+          0.25
+        ]
+      }
+    },
+    {
+      "id": "deltoid_tuberosity",
+      "label": "Deltoid tuberosity",
+      "r": 0.012,
+      "name": {
+        "ar": "الحدبة الدالية",
+        "en": "Deltoid tuberosity",
+        "la": "Tuberositas deltoidea"
+      },
+      "def": {
+        "ar": "منطقة خشنة على شكل V في الجانب الوحشي من جسم العظم، ترتكز عليها العضلة الدالية.",
+        "en": "Rough V-shaped area on the lateral side of the shaft; insertion of deltoid."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0085,
+        "stretch": [
+          1,
+          1,
+          0.3
+        ]
+      }
+    },
+    {
+      "id": "radial_groove",
+      "label": "Radial groove",
+      "r": 0.012,
+      "name": {
+        "ar": "الأخدود الكعبري",
+        "en": "Radial groove",
+        "la": "Sulcus nervi radialis"
+      },
+      "def": {
+        "ar": "أخدود مائل على الوجه الخلفي من جسم العظم، يمر فيه العصب الكعبري والشريان العضدي العميق.",
+        "en": "Oblique groove on the posterior shaft; the radial nerve and profunda brachii artery run in it."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0075,
+        "stretch": [
+          1,
+          1,
+          0.25
+        ]
+      }
+    },
+    {
+      "id": "capitulum",
+      "label": "Capitulum of humerus",
+      "r": 0.009,
+      "name": {
+        "ar": "الرُّؤيس",
+        "en": "Capitulum",
+        "la": "Capitulum humeri"
+      },
+      "def": {
+        "ar": "سطح مفصلي مستدير في الجهة الوحشية، يتمفصل مع رأس الكعبرة.",
+        "en": "Rounded lateral articular surface; articulates with the head of the radius."
+      },
+      "region": {
+        "type": "cartilage_split",
+        "group": [
+          "capitulum",
+          "trochlea"
+        ]
+      }
+    },
+    {
+      "id": "trochlea",
+      "label": "Trochlea of humerus",
+      "r": 0.01,
+      "name": {
+        "ar": "البكرة",
+        "en": "Trochlea",
+        "la": "Trochlea humeri"
+      },
+      "def": {
+        "ar": "سطح مفصلي على شكل بكرة في الجهة الإنسية، يتمفصل مع الثلمة البكرية للزند.",
+        "en": "Pulley-shaped medial articular surface; articulates with the trochlear notch of the ulna."
+      },
+      "region": {
+        "type": "cartilage_split",
+        "group": [
+          "capitulum",
+          "trochlea"
+        ]
+      }
+    },
+    {
+      "id": "coronoid_fossa",
+      "label": "Coronoid fossa",
+      "r": 0.007,
+      "name": {
+        "ar": "الحفرة الإكليلية",
+        "en": "Coronoid fossa",
+        "la": "Fossa coronoidea"
+      },
+      "def": {
+        "ar": "انخفاض أمامي فوق البكرة، يستقبل الناتئ الإكليلي للزند عند ثني المرفق.",
+        "en": "Anterior depression above the trochlea; receives the coronoid process of the ulna in flexion."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0065
+      }
+    },
+    {
+      "id": "radial_fossa",
+      "label": "Radial fossa",
+      "r": 0.007,
+      "name": {
+        "ar": "الحفرة الكعبرية",
+        "en": "Radial fossa",
+        "la": "Fossa radialis"
+      },
+      "def": {
+        "ar": "انخفاض أمامي فوق الرُّؤيس، يستقبل رأس الكعبرة عند الثني الكامل.",
+        "en": "Anterior depression above the capitulum; receives the radial head in full flexion."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0065
+      }
+    },
+    {
+      "id": "olecranon_fossa",
+      "label": "Olecranon fossa",
+      "r": 0.01,
+      "name": {
+        "ar": "حفرة الزُّج",
+        "en": "Olecranon fossa",
+        "la": "Fossa olecrani"
+      },
+      "def": {
+        "ar": "انخفاض خلفي عميق، يستقبل الزُّج (Olecranon) عند بسط المرفق.",
+        "en": "Deep posterior depression; receives the olecranon of the ulna in extension."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0105
+      }
+    },
+    {
+      "id": "medial_epicondyle",
+      "label": "Medial epicondyle of humerus",
+      "r": 0.009,
+      "name": {
+        "ar": "اللُّقيمة الإنسية",
+        "en": "Medial epicondyle",
+        "la": "Epicondylus medialis"
+      },
+      "def": {
+        "ar": "بروز إنسي واضح، منشأ العضلات المثنية للساعد، ويمر خلفه العصب الزندي.",
+        "en": "Prominent medial projection; origin of the forearm flexors; the ulnar nerve passes behind it."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0095
+      }
+    },
+    {
+      "id": "lateral_epicondyle",
+      "label": "Lateral epicondyle of humerus",
+      "r": 0.008,
+      "name": {
+        "ar": "اللُّقيمة الوحشية",
+        "en": "Lateral epicondyle",
+        "la": "Epicondylus lateralis"
+      },
+      "def": {
+        "ar": "بروز وحشي، منشأ العضلات الباسطة للساعد.",
+        "en": "Lateral projection; origin of the forearm extensors."
+      },
+      "region": {
+        "type": "geo",
+        "r": 0.0075
+      }
+    }
+  ],
+  "bake_shading": true,
+  "bone_rgb": [
+    0.82,
+    0.6,
+    0.38
+  ],
+  "cartilage_rgb": [
+    0.78,
+    0.84,
+    0.9
+  ]
+}

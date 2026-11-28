@@ -1,0 +1,62 @@
+{
+  "coordinate_system": "PDF points, origin top-left, page size 595.28 x 841.89",
+  "pdf": "humerus_test.pdf",
+  "widgets": [
+    {
+      "page_number": 1,
+      "x": 350.0,
+      "y": 88.0,
+      "w": 205.0,
+      "h": 392.0,
+      "figure": "Fig. 1 - anterior (Gray 207)",
+      "model_slug": "humerus-left",
+      "default_mode": "2d",
+      "image_url": null,
+      "config": {
+        "start_view": "anterior"
+      }
+    },
+    {
+      "page_number": 2,
+      "x": 40.0,
+      "y": 78.0,
+      "w": 150.0,
+      "h": 476.0,
+      "figure": "Fig. 2 - posterior (Gray 208)",
+      "model_slug": "humerus-left",
+      "default_mode": "2d",
+      "image_url": null,
+      "config": {
+        "start_view": "posterior"
+      }
+    },
+    {
+      "page_number": 3,
+      "x": 40.0,
+      "y": 78.0,
+      "w": 150.0,
+      "h": 344.0,
+      "figure": "Fig. 3 - muscle attachments, anterior",
+      "model_slug": "humerus-left",
+      "default_mode": "2d",
+      "image_url": null,
+      "config": {
+        "start_view": "anterior"
+      }
+    },
+    {
+      "page_number": 3,
+      "x": 200.0,
+      "y": 78.0,
+      "w": 150.0,
+      "h": 344.0,
+      "figure": "Fig. 4 - muscle attachments, posterior",
+      "model_slug": "humerus-left",
+      "default_mode": "2d",
+      "image_url": null,
+      "config": {
+        "start_view": "posterior"
+      }
+    }
+  ]
+}

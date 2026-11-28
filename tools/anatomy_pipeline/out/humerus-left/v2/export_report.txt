@@ -1,0 +1,31 @@
+head: snap distance 0.05 mm
+anatomical_neck: snap distance 0.29 mm
+surgical_neck: snap distance 0.17 mm
+greater_tubercle: snap distance 0.12 mm
+lesser_tubercle: snap distance 0.06 mm
+intertubercular_groove: snap distance 0.24 mm
+deltoid_tuberosity: snap distance 0.14 mm
+radial_groove: snap distance 0.21 mm
+capitulum: snap distance 0.17 mm
+trochlea: snap distance 0.23 mm
+coronoid_fossa: snap distance 0.13 mm
+radial_fossa: snap distance 0.01 mm
+olecranon_fossa: snap distance 0.26 mm
+medial_epicondyle: snap distance 0.03 mm
+lateral_epicondyle: snap distance 0.12 mm
+att anconeus_o: Anconeus muscle.ol, 524 tris, centre->bone 0.08 mm, radius 12.9 mm
+att brachialis_o: Brachialis muscle.ol, 2896 tris, centre->bone 4.44 mm, radius 83.4 mm
+att brachioradialis_o: Brachioradialis muscle.ol, 504 tris, centre->bone 0.23 mm, radius 26.3 mm
+att common_extensor_o: Common extensor tendon.ol, 656 tris, centre->bone 0.64 mm, radius 4.8 mm
+att common_flexor_o: Common flexor tendon.ol, 688 tris, centre->bone 1.10 mm, radius 9.6 mm
+att deltoid_i: Deltoid muscle.el, 588 tris, centre->bone 1.05 mm, radius 24.1 mm
+att ecrl_o: Extensor carpi radialis longus.ol, 1020 tris, centre->bone 0.41 mm, radius 27.8 mm
+att infraspinatus_i: Infraspinatus muscle.el, 1244 tris, centre->bone 1.28 mm, radius 11.2 mm
+att triceps_lateral_o: Lateral head of triceps brachii.ol, 1152 tris, centre->bone 0.58 mm, radius 64.3 mm
+att triceps_medial_o: Medial head of triceps brachii.ol, 1540 tris, centre->bone 2.51 mm, radius 115.8 mm
+att pectoralis_major_i: Pectoralis major muscle.el, 732 tris, centre->bone 0.23 mm, radius 30.6 mm
+att pronator_teres_o: Pronator teres.ol, 320 tris, centre->bone 0.23 mm, radius 7.0 mm
+att subscapularis_i: Subscapularis muscle.el, 496 tris, centre->bone 0.73 mm, radius 9.7 mm
+att supraspinatus_i: Supraspinatus muscle.el, 1348 tris, centre->bone 1.04 mm, radius 10.0 mm
+att teres_minor_i: Teres minor muscle.el, 1820 tris, centre->bone 1.38 mm, radius 14.8 mm
+vertices 12844 triangles 25680

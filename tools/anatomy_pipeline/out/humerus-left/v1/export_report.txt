@@ -1,0 +1,16 @@
+head: snap distance 0.05 mm
+anatomical_neck: snap distance 0.29 mm
+surgical_neck: snap distance 0.17 mm
+greater_tubercle: snap distance 0.12 mm
+lesser_tubercle: snap distance 0.06 mm
+intertubercular_groove: snap distance 0.24 mm
+deltoid_tuberosity: snap distance 0.14 mm
+radial_groove: snap distance 0.21 mm
+capitulum: snap distance 0.17 mm
+trochlea: snap distance 0.23 mm
+coronoid_fossa: snap distance 0.13 mm
+radial_fossa: snap distance 0.01 mm
+olecranon_fossa: snap distance 0.26 mm
+medial_epicondyle: snap distance 0.03 mm
+lateral_epicondyle: snap distance 0.12 mm
+vertices 12844 triangles 25680

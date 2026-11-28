@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Anatomy viewer</title>
+<style>
+:root {
+  --fg: #1d1b2e; --muted: #6b6880; --accent: #5b35f5; --panel: rgba(255,255,255,.94);
+  --line: rgba(40,30,90,.55); --chip: #f1eefc; --ok: #1f9d55; --bad: #d64545; --shadow: 0 2px 10px rgba(0,0,0,.14);
+}
+body.dark {
+  --fg: #f2f0fb; --muted: #a9a5c0; --accent: #9d84ff; --panel: rgba(36,32,56,.94);
+  --line: rgba(220,210,255,.6); --chip: #2f2a48;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; touch-action: none;
+  font-family: 'Cairo', 'Noto Sans Arabic', 'Noto Naskh Arabic', 'Geeza Pro', system-ui, sans-serif; color: var(--fg);
+  -webkit-user-select: none; user-select: none; }
+#stage, #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#labels { position: absolute; inset: 0; pointer-events: none; }
+.label-lines { position: absolute; left: 0; top: 0; overflow: visible; }
+.label-lines line { stroke: var(--line); stroke-width: 1; }
+.label-lines circle { fill: var(--accent); stroke: #fff; stroke-width: 1; }
+.label-lines .hl { stroke: var(--accent); stroke-width: 1.8; }
+.label-box { position: absolute; inset: 0; }
+.label { position: absolute; left: 0; top: 0; pointer-events: auto; max-width: min(170px, 30vw);
+  background: var(--panel); border-radius: 8px; padding: 2px 7px; box-shadow: var(--shadow);
+  font-size: 12.5px; line-height: 1.35; display: flex; flex-direction: column; will-change: transform; }
+.label .l1 { font-weight: 700; }
+.label .l2 { font-size: 10.5px; color: var(--muted); direction: ltr; unicode-bidi: isolate; text-align: inherit; }
+.label.hl { outline: 2px solid var(--accent); }
+.label.custom { background: #fff7d6; color: #3d3200; }
+.label.att { border-inline-start: 3px solid var(--att, #888); }
+#labels.tags .label { font-size: 11px; padding: 1px 6px; max-width: 60vw; border-radius: 10px; }
+#labels.tags .label .l2 { display: none; }
+
+#ui { position: absolute; inset: 0; pointer-events: none; }
+#ui > * { pointer-events: auto; }
+.bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px;
+  background: var(--panel); border-radius: 16px; padding: 4px; box-shadow: var(--shadow); max-width: calc(100% - 16px); overflow-x: auto; }
+.tb { border: 0; background: transparent; color: var(--fg); border-radius: 12px; padding: 5px 8px; min-width: 48px;
+  display: flex; flex-direction: column; align-items: center; gap: 1px; font: inherit; font-size: 10.5px; position: relative; }
+.tb[hidden] { display: none; }
+.tb.on { background: var(--chip); color: var(--accent); }
+.tb .badge { position: absolute; top: 2px; right: 6px; font-size: 9px; color: var(--accent); }
+#ui.m-inline .bar { left: 6px; transform: none; bottom: 6px; padding: 2px; border-radius: 12px; }
+#ui.m-inline .tb { min-width: 0; padding: 5px; }
+#ui.m-inline .tb span { display: none; }
+.ib { border: 0; background: var(--chip); color: var(--fg); border-radius: 10px; width: 34px; height: 34px;
+  display: inline-flex; align-items: center; justify-content: center; }
+.ib.small { width: 26px; height: 26px; border-radius: 8px; }
+.ib.small svg { width: 16px; height: 16px; }
+.chip { border: 0; background: var(--chip); color: var(--fg); border-radius: 10px; padding: 7px 10px; font: inherit; font-size: 12.5px; }
+.chip.on { background: var(--accent); color: #fff; }
+.pop { position: absolute; bottom: 72px; left: 50%; transform: translateX(-50%); background: var(--panel);
+  border-radius: 14px; padding: 8px; box-shadow: var(--shadow); }
+.pop[hidden], .info[hidden], .quiz[hidden], .steps[hidden] { display: none; }
+.views-pop { display: grid; grid-template-columns: repeat(3, auto); gap: 6px; }
+.clip-pop { display: flex; flex-direction: column; gap: 8px; min-width: 230px; }
+.clip-pop .seg, .clip-pop .row { display: flex; gap: 6px; justify-content: center; }
+.clip-range { width: 100%; accent-color: var(--accent); }
+.info { position: absolute; left: 8px; right: 8px; bottom: 70px; margin: 0 auto; max-width: 420px; background: var(--panel);
+  border-radius: 14px; padding: 9px 12px 10px; box-shadow: var(--shadow); text-align: start; }
+#ui.m-inline .info { bottom: 46px; padding: 6px 9px; }
+.info-x { position: absolute; top: 6px; inset-inline-end: 6px; }
+.info-ar { font-weight: 800; font-size: 16px; padding-inline-end: 30px; }
+.info-en { font-size: 12px; color: var(--muted); direction: ltr; unicode-bidi: isolate; text-align: start; }
+.info-sub { font-size: 12px; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
+.info-sub[hidden], .info-en[hidden] { display: none; }
+#ui[dir="rtl"] .info-en { text-align: right; }
+.info-def { font-size: 13px; margin-top: 4px; line-height: 1.55; }
+.quiz { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); background: var(--panel); border-radius: 14px;
+  padding: 7px 10px; box-shadow: var(--shadow); display: flex; align-items: center; gap: 10px; max-width: calc(100% - 16px); }
+.quiz-q { font-weight: 800; font-size: 14px; }
+.quiz-s { font-size: 12px; color: var(--muted); direction: ltr; unicode-bidi: isolate; }
+.quiz.ok { outline: 2px solid var(--ok); } .quiz.bad { outline: 2px solid var(--bad); } .quiz.done { outline: 2px solid var(--accent); }
+.steps { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px;
+  background: var(--panel); border-radius: 14px; padding: 4px; box-shadow: var(--shadow); max-width: calc(100% - 110px); }
+.steps-title { font-size: 13px; font-weight: 700; padding: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#ui[dir="rtl"] .steps .ib svg { transform: scaleX(-1); }
+/* Flutter draws the toolbar, view list, cut panel and steps. */
+#ui.host .bar, #ui.host .pop, #ui.host .steps { display: none !important; }
+#ui.host .info { bottom: 8px; }
+#ui.host.m-inline .info { bottom: 6px; }
+#nowebgl { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; text-align: center; padding: 16px; color: #555; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="labels"></div>
+<div id="ui"></div>
+<div id="nowebgl">جهازك لا يدعم العرض ثلاثي الأبعاد.<br />Your device does not support 3D.</div>
+<script>/*__BUNDLE__*/</script>
+</body>
+</html>

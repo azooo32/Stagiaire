@@ -1,0 +1,47 @@
+head: snap distance 0.05 mm
+anatomical_neck: snap distance 0.28 mm
+surgical_neck: snap distance 0.17 mm
+greater_tubercle: snap distance 0.11 mm
+lesser_tubercle: snap distance 0.06 mm
+intertubercular_groove: snap distance 0.23 mm
+deltoid_tuberosity: snap distance 0.14 mm
+radial_groove: snap distance 0.18 mm
+capitulum: snap distance 0.17 mm
+trochlea: snap distance 0.24 mm
+coronoid_fossa: snap distance 0.14 mm
+radial_fossa: snap distance 0.01 mm
+olecranon_fossa: snap distance 0.22 mm
+medial_epicondyle: snap distance 0.03 mm
+lateral_epicondyle: snap distance 0.10 mm
+baked vertex shading (cartilage material index 1)
+region head: cartilage, 3939 verts (3768 > 0.5)
+region anatomical_neck: border, 4007 verts (3289 > 0.5)
+region surgical_neck: band, 1222 verts (897 > 0.5)
+region greater_tubercle: geo, 4386 verts (2337 > 0.5)
+region lesser_tubercle: geo, 794 verts (518 > 0.5)
+region intertubercular_groove: geo, 970 verts (612 > 0.5)
+region deltoid_tuberosity: geo, 529 verts (343 > 0.5)
+region radial_groove: geo, 608 verts (382 > 0.5)
+region capitulum: cartilage_split, 2155 verts (2011 > 0.5)
+region trochlea: cartilage_split, 3766 verts (3527 > 0.5)
+region coronoid_fossa: geo, 958 verts (768 > 0.5)
+region radial_fossa: geo, 335 verts (245 > 0.5)
+region olecranon_fossa: geo, 913 verts (690 > 0.5)
+region medial_epicondyle: geo, 996 verts (751 > 0.5)
+region lateral_epicondyle: geo, 1196 verts (1040 > 0.5)
+att anconeus_o: Anconeus muscle.ol, 524 tris, centre->bone 0.08 mm, radius 12.9 mm
+att brachialis_o: Brachialis muscle.ol, 2896 tris, centre->bone 4.46 mm, radius 83.4 mm
+att brachioradialis_o: Brachioradialis muscle.ol, 504 tris, centre->bone 0.23 mm, radius 26.3 mm
+att common_extensor_o: Common extensor tendon.ol, 656 tris, centre->bone 0.66 mm, radius 4.8 mm
+att common_flexor_o: Common flexor tendon.ol, 688 tris, centre->bone 1.12 mm, radius 9.6 mm
+att deltoid_i: Deltoid muscle.el, 588 tris, centre->bone 1.07 mm, radius 24.1 mm
+att ecrl_o: Extensor carpi radialis longus.ol, 1020 tris, centre->bone 0.42 mm, radius 27.8 mm
+att infraspinatus_i: Infraspinatus muscle.el, 1244 tris, centre->bone 1.28 mm, radius 11.2 mm
+att triceps_lateral_o: Lateral head of triceps brachii.ol, 1152 tris, centre->bone 0.59 mm, radius 64.3 mm
+att triceps_medial_o: Medial head of triceps brachii.ol, 1540 tris, centre->bone 2.53 mm, radius 115.8 mm
+att pectoralis_major_i: Pectoralis major muscle.el, 732 tris, centre->bone 0.23 mm, radius 30.6 mm
+att pronator_teres_o: Pronator teres.ol, 320 tris, centre->bone 0.23 mm, radius 7.0 mm
+att subscapularis_i: Subscapularis muscle.el, 496 tris, centre->bone 0.75 mm, radius 9.7 mm
+att supraspinatus_i: Supraspinatus muscle.el, 1348 tris, centre->bone 1.06 mm, radius 10.0 mm
+att teres_minor_i: Teres minor muscle.el, 1820 tris, centre->bone 1.38 mm, radius 14.8 mm
+vertices 51366 triangles 102720

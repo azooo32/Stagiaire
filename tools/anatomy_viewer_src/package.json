@@ -1,0 +1,15 @@
+{
+  "name": "anatomy-viewer",
+  "private": true,
+  "version": "0.1.0",
+  "description": "three.js viewer bundled into assets/anatomy_viewer/index.html for the Flutter app",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "three": "0.180.0",
+    "meshoptimizer": "0.25.0",
+    "@gltf-transform/cli": "4.2.1"
+  }
+}

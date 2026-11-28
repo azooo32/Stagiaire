@@ -37,6 +37,10 @@ import '../widgets/pdf_lecture_painters.dart';
 import '../widgets/pdf_lecture_recording_bar.dart';
 import '../widgets/pdf_text_layer.dart';
 import '../../../../core/services/capacitive_stylus_service.dart';
+import '../../../anatomy_3d/domain/anatomy_3d_models.dart';
+import '../../../anatomy_3d/presentation/anatomy_3d_session.dart';
+import '../../../anatomy_3d/presentation/anatomy_overlay_layer.dart';
+import '../../../anatomy_3d/presentation/pdf_widget_box.dart';
 
 class PdfWorkspaceScreen extends StatefulWidget {
   final String stationName;
@@ -230,6 +234,10 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   /// Key: pageNumber (1-indexed). Value: list of TextLine with bounds.
   final Map<int, List<sfpdf.TextLine>> _pageTextLines = {};
 
+  // ── 3D model boxes (docs/anatomy_3d/PLAN.md) ──────────────────────────────
+  /// Null on web. Stays empty (no WebView, no UI) for PDFs without boxes.
+  Anatomy3DSession? _anatomy3d;
+
   @override
   void initState() {
     super.initState();
@@ -281,6 +289,29 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     controller.slides = [widget.pdfSlide];
     controller.selectedTool = WorkspaceTool.pan; // Default tool is PAN (Hand Mode)
     controller.isLoading = false;
+
+    if (!kIsWeb) {
+      final anatomy = Anatomy3DSession(
+        pdfId: widget.pdfSlide.id,
+        dark: Provider.of<AppProvider>(context, listen: false).isDarkTheme,
+      );
+      anatomy.onWidgetsChanged = () {
+        if (mounted) setState(() {});
+      };
+      anatomy.resolvePageColor = _anatomyPageColor;
+      anatomy.onMessage = (message) {
+        if (!mounted) return;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(message,
+                textDirection: TextDirection.rtl,
+                style: const TextStyle(fontFamily: 'Cairo')),
+            duration: const Duration(seconds: 3),
+          ),
+        );
+      };
+      _anatomy3d = anatomy;
+    }
 
     _initAudioListeners();
     _initWorkspace();
@@ -335,6 +366,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   }
 
   void _onTransformationChanged() {
+    _anatomy3d?.notePageMoved();
     final matrix = _transformationController.value;
     final scale = matrix.getMaxScaleOnAxis();
     if ((controller.zoom - scale).abs() > 0.02) {
@@ -410,6 +442,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       setState(() => _currentPageIndex = bestIndex);
       controller.goToSlide(bestIndex, clearHistory: false);
       _prunePageCache(bestIndex + 1);
+      _anatomy3d?.onCurrentPage(bestIndex + 1);
     }
   }
 
@@ -558,6 +591,10 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         await cacheDir.create(recursive: true);
       }
       _cacheDirPath = cacheDir.path;
+
+      // 3D boxes: cached JSON first, then Supabase (both async, never blocks
+      // the first page). A failed request keeps the cached boxes.
+      unawaited(_anatomy3d?.load(cacheDir.path));
 
       // Persistent sounds folder; wipe it when the PDF file changed (admin update)
       final soundsDir = await PdfStorageService.getPdfSoundsDirectory(widget.pdfSlide.id);
@@ -1156,6 +1193,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     setState(() {
       _currentPageIndex = pageIndex;
     });
+    _anatomy3d?.onCurrentPage(pageIndex + 1);
   }
 
   Future<Uint8List?> _renderAndCacheSinglePage(int pageNum) async {
@@ -1590,6 +1628,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     _audioPlayer.dispose();
     _pdfDocument?.close();
     _scrollController.dispose();
+    _anatomy3d?.dispose();
     controller.dispose();
     super.dispose();
   }
@@ -1613,6 +1652,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   }
 
   Future<bool> _handleBack() async {
+    // An open 3D box closes first (fullscreen → previous mode → closed).
+    if (_anatomy3d?.handleBack() ?? false) return false;
     if (!_isLoadingPdf) {
       controller.flushPendingSaves();
     }
@@ -4687,6 +4728,17 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                 ),
                               ),
                             ),
+                          // 3D viewer layer (one shared WebView, outside the
+                          // InteractiveViewer). Empty for PDFs without boxes.
+                          if (_anatomy3d != null && _anatomy3d!.hasWidgets)
+                            Positioned.fill(
+                              child: AnatomyOverlayLayer(
+                                session: _anatomy3d!..dark = isDark,
+                                isDark: isDark,
+                                resolveInlineRect: _anatomyInlineRect,
+                                onGoToPage: (page) => _scrollToPage(page - 1),
+                              ),
+                            ),
                         ],
                       ),
                     ),
@@ -4908,11 +4960,78 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
               // 6. Sound annotation overlays
               for (final sound in pageSounds)
                 _buildSoundAnnotationOverlay(sound, pdfW, pdfH),
+
+              // 7. 3D model boxes: "3D" badge (+ snapshot while live inline).
+              //    The 2D image is the PDF itself, so nothing else is drawn.
+              if (_anatomy3d != null)
+                for (final box in _anatomy3d!.widgetsOnPage(pageNum))
+                  Positioned.fromRect(
+                    rect: box.rect,
+                    child: PdfWidgetBox(box: box, session: _anatomy3d!),
+                  ),
             ],
           ),
         ),
       ),
     );
+  }
+
+  /// Screen rect (in the 3D overlay layer's coordinates) of a box, from its
+  /// page canvas whose local coordinates are PDF points.
+  Rect? _anatomyInlineRect(Pdf3DWidget box, RenderBox layerBox) {
+    final ro = _pageCanvasKeys[box.pageNumber]?.currentContext?.findRenderObject();
+    if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;
+    try {
+      final tl = ro.localToGlobal(box.rect.topLeft, ancestor: layerBox);
+      final br = ro.localToGlobal(box.rect.bottomRight, ancestor: layerBox);
+      return Rect.fromPoints(tl, br);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Colour of the page around a 3D box (median of a ring just inside the
+  /// box edge), so the inline viewer blends into the page/figure panel.
+  Future<Color?> _anatomyPageColor(Pdf3DWidget box) async {
+    final bytes = _pageCache[box.pageNumber];
+    final pageSize = _pageSizes[box.pageNumber];
+    if (bytes == null || pageSize == null) return null;
+    final codec = await ui.instantiateImageCodec(bytes, targetWidth: 320);
+    final frame = await codec.getNextFrame();
+    final img = frame.image;
+    try {
+      final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (data == null) return null;
+      final sx = img.width / pageSize.width;
+      final sy = img.height / pageSize.height;
+      final r = Rect.fromLTRB(box.rect.left * sx, box.rect.top * sy, box.rect.right * sx, box.rect.bottom * sy);
+      final inset = math.max(2.0, r.shortestSide * 0.04);
+      final ring = r.deflate(inset);
+      if (ring.width < 2 || ring.height < 2) return null;
+      final rs = <int>[], gs = <int>[], bs = <int>[];
+      void sample(double x, double y) {
+        final px = x.round().clamp(0, img.width - 1);
+        final py = y.round().clamp(0, img.height - 1);
+        final i = (py * img.width + px) * 4;
+        rs.add(data.getUint8(i));
+        gs.add(data.getUint8(i + 1));
+        bs.add(data.getUint8(i + 2));
+      }
+
+      for (double x = ring.left; x <= ring.right; x += 2) {
+        sample(x, ring.top);
+        sample(x, ring.bottom);
+      }
+      for (double y = ring.top; y <= ring.bottom; y += 2) {
+        sample(ring.left, y);
+        sample(ring.right, y);
+      }
+      int median(List<int> v) => (v..sort())[v.length ~/ 2];
+      return Color.fromARGB(255, median(rs), median(gs), median(bs));
+    } finally {
+      img.dispose();
+      codec.dispose();
+    }
   }
 }
 

@@ -38,6 +38,7 @@ dependencies:
   pdfrx: ^2.4.8
   google_sign_in: ^7.2.0
   sign_in_with_apple: ^8.2.0
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -54,6 +55,8 @@ flutter:
     - assets/file_00000000985c71f481237896d57282a1.webp
     - assets/Picsart_26-07-13_19-40-06-144.png
     - assets/app_logo.png
+    - assets/anatomy_viewer/
+    - assets/anatomy_models/humerus-left/
 
 flutter_native_splash:
   color: "#ffffff"

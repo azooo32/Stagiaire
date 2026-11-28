@@ -13,6 +13,11 @@ Untitled*
 .svn/
 .swiftpm/
 migrate_working_dir/
+**/node_modules/
+node_modules/
+__pycache__/
+*.py[cod]
+
 
 # IntelliJ related
 *.iml
