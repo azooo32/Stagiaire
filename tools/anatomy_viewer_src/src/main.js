@@ -79,7 +79,8 @@ function hasWebGL2() {
 
 function setupRenderer() {
   const high = S.quality !== 'low';
-  renderer = new WebGLRenderer({ antialias: high, alpha: false, powerPreference: 'high-performance' });
+  // alpha: the fullscreen viewer can be transparent so the PDF shows through.
+  renderer = new WebGLRenderer({ antialias: high, alpha: true, powerPreference: 'high-performance' });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, high ? 3 : 1.5));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.localClippingEnabled = true;
@@ -122,12 +123,16 @@ function isDarkColor(hex) {
 
 function applyTheme() {
   const dark = S.theme === 'dark';
-  const bg = S.bg || (dark ? '#1b1830' : '#ffffff');
-  scene.background = new Color(bg);
+  // bg 'transparent': no background at all, the host shows the PDF behind.
+  const clear = S.bg === 'transparent';
+  const bg = clear ? 'transparent' : (S.bg || (dark ? '#1b1830' : '#ffffff'));
+  scene.background = clear ? null : new Color(bg);
+  renderer.setClearColor(0x000000, clear ? 0 : 1);
+  document.documentElement.style.background = bg;
   document.body.style.background = bg;
-  // Labels/cards follow the real background (inline sits on the PDF page,
-  // which stays light even when the app is in dark mode).
-  document.body.classList.toggle('dark', S.bg ? isDarkColor(S.bg) : dark);
+  // Labels/cards follow the real background (inline and transparent sit on
+  // the PDF page, which stays light even when the app is in dark mode).
+  document.body.classList.toggle('dark', clear ? false : S.bg ? isDarkColor(S.bg) : dark);
   requestRender();
 }
 
@@ -941,7 +946,11 @@ function sendSnapshot(maxSide = 1024) {
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(src.width * k));
   c.height = Math.max(1, Math.round(src.height * k));
-  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  const g = c.getContext('2d');
+  // JPEG has no alpha: paint the background first (transparent -> white).
+  g.fillStyle = S.bg && S.bg !== 'transparent' ? S.bg : '#ffffff';
+  g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(src, 0, 0, c.width, c.height);
   const data = c.toDataURL('image/jpeg', 0.86).split(',')[1] || '';
   emit('snapshot', { w: S.widget, key: S.key, data });
 }

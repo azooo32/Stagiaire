@@ -13,7 +13,9 @@ class AnatomyViewerController {
   AnatomyViewerController({required bool dark}) {
     web = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setBackgroundColor(dark ? const Color(0xFF1B1830) : Colors.white)
+      // Transparent: the page paints its own background, except in fullscreen
+      // where it has none and the PDF shows through.
+      ..setBackgroundColor(Colors.transparent)
       ..addJavaScriptChannel('AnatomyBridge', onMessageReceived: (m) => _onMessage(m.message))
       ..setNavigationDelegate(NavigationDelegate(
         // The viewer is a local file; never navigate anywhere else inside it.

@@ -156,8 +156,9 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
           chrome.add(_resizeHandle(f));
           break;
         case Anatomy3DMode.fullscreen:
+          // No panel behind: the viewer is transparent and the PDF shows
+          // through, as if the model were moved over the page itself.
           webRect = Rect.fromLTRB(0, _toolbarH, _size.width, _size.height);
-          behind.add(Positioned.fill(child: ColoredBox(color: _panel)));
           break;
         case Anatomy3DMode.closed:
           webRect = null;
@@ -223,7 +224,11 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
     final inline = s.mode == Anatomy3DMode.inline;
     final box = s.active;
     return ColoredBox(
-      color: inline && box != null ? s.inlineBackground(box) : _panel,
+      color: inline && box != null
+          ? s.inlineBackground(box)
+          : s.mode == Anatomy3DMode.fullscreen
+              ? Colors.transparent
+              : _panel,
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,

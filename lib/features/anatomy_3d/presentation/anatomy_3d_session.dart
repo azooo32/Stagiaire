@@ -306,9 +306,14 @@ class Anatomy3DSession extends ChangeNotifier {
             ? 'floating'
             : 'inline';
     // Inline takes the colour of the PDF page under the box (no visible
-    // background); the other modes follow the app theme.
+    // background); fullscreen is transparent so the model floats over the
+    // PDF; floating follows the app theme.
     final box = active;
-    final bg = mode == Anatomy3DMode.inline && box != null ? _hex(inlineBackground(box)) : null;
+    final bg = mode == Anatomy3DMode.fullscreen
+        ? 'transparent'
+        : mode == Anatomy3DMode.inline && box != null
+            ? _hex(inlineBackground(box))
+            : null;
     await v.cmd({'cmd': 'ui', 'mode': ui, 'bg': bg});
     await v.cmd({'cmd': 'autoSnapshot', 'on': mode == Anatomy3DMode.inline});
   }
