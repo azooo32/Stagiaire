@@ -1,7 +1,7 @@
 name: flutter_app
 description: Stagiaire Quiz Bank Flutter Application
 publish_to: 'none'
-version: 1.0.5+80
+version: 1.0.6+81
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -56,7 +56,6 @@ flutter:
     - assets/Picsart_26-07-13_19-40-06-144.png
     - assets/app_logo.png
     - assets/anatomy_viewer/
-    - assets/anatomy_models/humerus-left/
 
 flutter_native_splash:
   color: "#ffffff"

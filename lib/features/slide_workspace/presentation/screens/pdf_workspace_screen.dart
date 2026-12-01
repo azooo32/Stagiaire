@@ -39,6 +39,7 @@ import '../widgets/pdf_text_layer.dart';
 import '../../../../core/services/capacitive_stylus_service.dart';
 import '../../../anatomy_3d/domain/anatomy_3d_models.dart';
 import '../../../anatomy_3d/presentation/anatomy_3d_session.dart';
+import '../../../anatomy_3d/presentation/anatomy_3d_toolbar.dart';
 import '../../../anatomy_3d/presentation/anatomy_overlay_layer.dart';
 import '../../../anatomy_3d/presentation/pdf_widget_box.dart';
 
@@ -311,6 +312,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         );
       };
       _anatomy3d = anatomy;
+      controller.addListener(_syncAnatomyPen);
     }
 
     _initAudioListeners();
@@ -499,6 +501,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   void _updateLectureReplayAt(int posMs) {
     final rec = _activeLectureRecording;
     if (rec == null) return;
+
+    // 0. The lecture's 3D track (box, camera, steps, layers, 3D pen).
+    _anatomy3d?.replayAt(posMs);
 
     // 1. Replay Laser Dot
     PdfPointerEvent? latestDot;
@@ -1628,6 +1633,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     _audioPlayer.dispose();
     _pdfDocument?.close();
     _scrollController.dispose();
+    controller.removeListener(_syncAnatomyPen);
     _anatomy3d?.dispose();
     controller.dispose();
     super.dispose();
@@ -1832,6 +1838,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       setState(() {
         _activeAudioPath = null;
         _activeLectureRecording = null;
+        _anatomy3d?.setReplayTrack(null);
         _isDockedAudioVisible = false;
         _isLecturePillCollapsed = false;
         _isSoundPillCollapsed = false;
@@ -2391,6 +2398,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
       _activeAudioPath = null;
       _activeLectureRecording = rec;
+      unawaited(_loadLecture3DTrack(rec));
       _isLecturePillCollapsed = false;
       _currentPosition = Duration(milliseconds: initialPositionMs);
       _totalDuration = Duration(milliseconds: rec.durationMs);
@@ -2568,6 +2576,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         _recordingPointerEvents.clear();
 
         _recordStopwatch = Stopwatch()..start();
+        // 3D boxes record their own track (pdf_3d_lecture_tracks).
+        _anatomy3d?.startTrack(() => _recordStopwatch?.elapsedMilliseconds ?? 0);
         _recordTimer?.cancel();
         _recordTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
           if (mounted && _recordStopwatch != null) {
@@ -2621,6 +2631,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     try {
       _recordTimer?.cancel();
       _recordStopwatch?.stop();
+      final track3d = _anatomy3d?.stopTrack();
 
       final recordedPath = await _audioRecorder.stop() ?? _tempRecordingPath;
       if (recordedPath == null || !File(recordedPath).existsSync()) {
@@ -2641,6 +2652,11 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         strokesData: Map.from(_recordingStrokes),
         pointerEvents: List.from(_recordingPointerEvents),
       );
+
+      if (track3d != null && _anatomy3d != null) {
+        unawaited(_anatomy3d!.saveTrack(savedRec.id, track3d));
+        unawaited(_writeLecture3DTrack(savedRec.id, track3d));
+      }
 
       if (_cacheDirPath != null) {
         final cacheFile = File(
@@ -2692,6 +2708,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   }
 
   Future<void> _cancelLectureRecording() async {
+    _anatomy3d?.stopTrack();
     try {
       _recordTimer?.cancel();
       _recordStopwatch?.stop();
@@ -4362,7 +4379,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                       },
                     ),
                     Expanded(
-                      child: _isLoadingPdf
+                      child: _withAnatomyRail(isDark, _isLoadingPdf
                           ? const Center(
                               child: LogoSpinner(size: 78, logoSize: 42),
                             )
@@ -4740,7 +4757,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                               ),
                             ),
                         ],
-                      ),
+                      ),)
                     ),
                   ],
                 ),
@@ -4967,7 +4984,11 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                 for (final box in _anatomy3d!.widgetsOnPage(pageNum))
                   Positioned.fromRect(
                     rect: box.rect,
-                    child: PdfWidgetBox(box: box, session: _anatomy3d!),
+                    child: PdfWidgetBox(
+                      box: box,
+                      session: _anatomy3d!,
+                      screenScale: _lastPageWidth > 0 ? _lastPageWidth / pdfW : 1,
+                    ),
                   ),
             ],
           ),
@@ -4978,6 +4999,81 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
   /// Screen rect (in the 3D overlay layer's coordinates) of a box, from its
   /// page canvas whose local coordinates are PDF points.
+  /// Tablets: while a 3D box is open its tools sit in a rail on the left and
+  /// the PDF moves aside (the rail has zero width otherwise).
+  Widget _withAnatomyRail(bool isDark, Widget pdfArea) {
+    final anatomy = _anatomy3d;
+    if (anatomy == null || !anatomy.hasWidgets) return pdfArea;
+    return Row(
+      children: [
+        Anatomy3DSideRail(session: anatomy, isDark: isDark),
+        Expanded(child: pdfArea),
+      ],
+    );
+  }
+
+  /// PDF drawing tool -> 3D pen: inside the open 3D box it paints the model
+  /// surface only (the PDF page under the box is not written on); outside
+  /// the box the PDF pen draws on the page as usual.
+  void _syncAnatomyPen() {
+    final a = _anatomy3d;
+    if (a == null) return;
+    final t = controller.selectedTool;
+    final tool = t == WorkspaceTool.pen
+        ? 'pen'
+        : t == WorkspaceTool.highlighter
+            ? 'highlighter'
+            : t == WorkspaceTool.eraser
+                ? 'eraser'
+                : null;
+    final stylus = CapacitiveStylusService();
+    final touchPaints = !mounted ||
+        MediaQuery.sizeOf(context).width < 600 ||
+        stylus.isTouchDrawingMode ||
+        stylus.isFingerDrawingMode;
+    a.setPenTool(
+      tool,
+      color: controller.selectedColor,
+      size: (controller.strokeWidth * 2).clamp(2.0, 24.0).toDouble(),
+      touchPaints: touchPaints,
+    );
+  }
+
+  File? _lecture3DTrackFile(String recordingId) {
+    final dir = _lecturesDirPath ?? _cacheDirPath;
+    return dir == null ? null : File('$dir/lecture_${recordingId}_3d.json');
+  }
+
+  Future<void> _writeLecture3DTrack(String recordingId, List<Map<String, dynamic>> events) async {
+    try {
+      await _lecture3DTrackFile(recordingId)?.writeAsString(jsonEncode(events));
+    } catch (_) {}
+  }
+
+  /// 3D track of a lecture: from the device, else from the server (then kept).
+  Future<void> _loadLecture3DTrack(PdfLectureRecording rec) async {
+    final a = _anatomy3d;
+    if (a == null) return;
+    a.setReplayTrack(null);
+    if (!a.hasWidgets) return;
+    List<Map<String, dynamic>>? events;
+    try {
+      final f = _lecture3DTrackFile(rec.id);
+      if (f != null && await f.exists()) {
+        final list = jsonDecode(await f.readAsString());
+        if (list is List) {
+          events = list.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+        }
+      }
+    } catch (_) {}
+    if (events == null) {
+      events = await a.fetchTrack(rec.id);
+      if (events != null) unawaited(_writeLecture3DTrack(rec.id, events));
+    }
+    if (!mounted || _activeLectureRecording?.id != rec.id) return;
+    a.setReplayTrack(events);
+  }
+
   Rect? _anatomyInlineRect(Pdf3DWidget box, RenderBox layerBox) {
     final ro = _pageCanvasKeys[box.pageNumber]?.currentContext?.findRenderObject();
     if (ro is! RenderBox || !ro.attached || !ro.hasSize) return null;

@@ -13,6 +13,7 @@ const ICON = {
   next: '<path d="M9 5l7 7-7 7" />',
   close: '<path d="M6 6l12 12 M18 6L6 18" />',
   flip: '<path d="M7 7h10l-3-3 M17 17H7l3 3" />',
+  layers: '<path d="M12 3l9 5-9 5-9-5z M3 13l9 5 9-5" />',
 };
 
 function icon(name) {
@@ -26,6 +27,7 @@ const T = {
     sagittal: 'سهمي', coronal: 'جبهي', transverse: 'أفقي', off: 'إيقاف', where: 'أين', correct: 'صحيح', wrong: 'خطأ',
     result: 'النتيجة', again: 'إعادة الاختبار', stop: 'إنهاء', step: 'خطوة', tapHint: 'اضغط على المكان في النموذج',
     originOf: 'منشأ', insertionOf: 'مرتكز',
+    layers: 'الطبقات', bones: 'العظام', muscles: 'العضلات', arteries: 'الشرايين', veins: 'الأوردة', nerves: 'الأعصاب', ligaments: 'الأربطة',
   },
   en: {
     views: 'Views', labels: 'Labels', lang: 'Language', clip: 'Cut', xray: 'X-ray', quiz: 'Quiz', reset: 'Reset',
@@ -33,6 +35,7 @@ const T = {
     sagittal: 'Sagittal', coronal: 'Coronal', transverse: 'Transverse', off: 'Off', where: 'Where is', correct: 'Correct', wrong: 'Wrong',
     result: 'Score', again: 'Try again', stop: 'Stop', step: 'Step', tapHint: 'Tap the spot on the model',
     originOf: 'Origin of', insertionOf: 'Insertion of',
+    layers: 'Layers', bones: 'Bones', muscles: 'Muscles', arteries: 'Arteries', veins: 'Veins', nerves: 'Nerves', ligaments: 'Ligaments',
   },
 };
 T.la = T.en;
@@ -71,8 +74,10 @@ export function createUI({ root, lang, actions }) {
       <input type="range" min="-100" max="100" value="0" class="clip-range" />
       <div class="row"><button class="ib small" data-a="clip-flip">${icon('flip')}</button><button class="chip" data-a="clip-off"></button></div>
     </div>
+    <div class="pop layers-pop" hidden></div>
     <div class="bar">
       <button class="tb" data-a="views" data-k="full float">${icon('views')}<span></span></button>
+      <button class="tb" data-a="layers" data-k="full float" hidden>${icon('layers')}<span></span></button>
       <button class="tb" data-a="labels" data-k="full float inline">${icon('labels')}<span></span></button>
       <button class="tb lang" data-a="lang" data-k="full">${icon('lang')}<span></span><b class="badge"></b></button>
       <button class="tb" data-a="clip" data-k="full">${icon('clip')}<span></span></button>
@@ -88,11 +93,22 @@ export function createUI({ root, lang, actions }) {
   const info = $('.info');
   const quiz = $('.quiz');
   const steps = $('.steps');
+  const layersPop = $('.layers-pop');
   let clipState = null;
+  let layerState = [];
 
   function closePops(except) {
     if (except !== viewsPop) viewsPop.hidden = true;
     if (except !== clipPop) clipPop.hidden = true;
+    if (except !== layersPop) layersPop.hidden = true;
+  }
+
+  function renderLayers() {
+    layersPop.innerHTML = layerState.map((l) => `
+      <div class="lrow" data-layer="${l.id}">
+        <button class="chip${l.on ? ' on' : ''}" data-ltoggle="${l.id}">${t(l.id)}</button>
+        <input type="range" min="10" max="100" value="${Math.round((l.opacity ?? 1) * 100)}" data-lop="${l.id}" />
+      </div>`).join('');
   }
 
   function renderTexts() {
@@ -105,6 +121,7 @@ export function createUI({ root, lang, actions }) {
     $('[data-a="clip-off"]').textContent = t('off');
     root.dir = L === 'ar' ? 'rtl' : 'ltr';
     syncClip(clipState);
+    renderLayers();
   }
 
   root.addEventListener('pointerdown', (e) => e.stopPropagation());
@@ -117,10 +134,17 @@ export function createUI({ root, lang, actions }) {
       actions.clip({ axis: ab.dataset.axis, offset: off, flip: clipState ? clipState.flip : false });
       return;
     }
+    const lt = e.target.closest('[data-ltoggle]');
+    if (lt) {
+      const l = layerState.find((x) => x.id === lt.dataset.ltoggle);
+      if (l) actions.layer(l.id, { visible: !l.on });
+      return;
+    }
     const b = e.target.closest('[data-a]');
     if (!b) return;
     switch (b.dataset.a) {
       case 'views': viewsPop.hidden = !viewsPop.hidden; closePops(viewsPop); break;
+      case 'layers': layersPop.hidden = !layersPop.hidden; closePops(layersPop); break;
       case 'clip':
         clipPop.hidden = !clipPop.hidden; closePops(clipPop);
         if (!clipPop.hidden && !clipState) actions.clip({ axis: 'sagittal', offset: 0, flip: false });
@@ -139,6 +163,10 @@ export function createUI({ root, lang, actions }) {
       default: break;
     }
   });
+  layersPop.addEventListener('input', (e) => {
+    const id = e.target.dataset && e.target.dataset.lop;
+    if (id) actions.layer(id, { opacity: (+e.target.value) / 100 });
+  });
   $('.clip-range').addEventListener('input', (e) => {
     if (!clipState) return;
     actions.clip({ ...clipState, offset: (+e.target.value) / 100 });
@@ -146,7 +174,8 @@ export function createUI({ root, lang, actions }) {
 
   function applyVisibility() {
     const key = compact && mode !== 'full' ? 'inline' : (mode === 'full' ? 'full' : mode === 'floating' ? 'float' : 'inline');
-    for (const b of bar.querySelectorAll('.tb')) b.hidden = !b.dataset.k.split(' ').includes(key);
+    for (const b of bar.querySelectorAll('.tb')) b.hidden = !b.dataset.k.split(' ').includes(key) || (b.dataset.a === 'layers' && layerState.length < 2);
+    if (key === 'inline') layersPop.hidden = true;
     root.classList.toggle('m-inline', key === 'inline');
     root.classList.toggle('m-full', key === 'full');
     if (key !== 'full') clipPop.hidden = true;
@@ -202,6 +231,20 @@ export function createUI({ root, lang, actions }) {
     },
     hideInfo() { info.hidden = true; },
     syncClip,
+    syncLayers(list) {
+      const had = layerState.length;
+      layerState = list || [];
+      // Keep the slider being dragged: only redraw when the rows change.
+      const rows = layersPop.querySelectorAll('.lrow');
+      if (rows.length !== layerState.length || had !== layerState.length) renderLayers();
+      else {
+        for (const l of layerState) {
+          const c = layersPop.querySelector(`[data-ltoggle="${l.id}"]`);
+          if (c) c.classList.toggle('on', l.on);
+        }
+      }
+      applyVisibility();
+    },
     syncXray(on) { bar.querySelector('[data-a="xray"]').classList.toggle('on', on); },
     syncLabels(on) { syncLabelsBtn(on); },
     showQuiz(q, lang) {

@@ -7,14 +7,17 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight,
   Vector3, Vector2, Raycaster, Plane, Box3, Color, Spherical, MathUtils,
   FrontSide, DoubleSide, Mesh, SphereGeometry, MeshBasicMaterial, MeshStandardMaterial,
+  Matrix3, Matrix4, BufferGeometry, Line, LineBasicMaterial, Float32BufferAttribute,
 } from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createUI } from './ui.js';
 import { LabelLayer } from './labels.js';
+import { PaintLayer } from './paint.js';
+import { MeshPicker } from './pick.js';
 
-const VIEWER_VERSION = 3;
+const VIEWER_VERSION = 5;
 
 // Origin / insertion patch colours (same convention as the lecture figures:
 // origins blue, insertions red). A widget can override them in config.
@@ -59,6 +62,23 @@ const S = {
   paused: false,
   autoSnapshot: false,
   firstOpenWiggle: true,
+  // v4: parts and tissue layers (format 2 models), box viewport.
+  partInfo: new Map(),   // part id -> meta.parts entry
+  partFilter: null,      // Set of part ids shown by the config/step, null = all
+  layerOn: {},           // layer id -> true/false set by the user (overrides the filter)
+  layerOpacity: {},      // layer id -> 0..1
+  highlight: null,       // Set of part ids glowing (step highlight)
+  vp: null,              // {fw, fh, x, y}: the whole box when the WebView shows only part of it
+  // 3D pen: tool 'pen' | 'highlighter' | 'eraser', size in screen px.
+  // touch=false: only a stylus paints, fingers still rotate.
+  pen: { on: false, tool: 'pen', color: '#e53935', size: 4, touch: true },
+  // Extra tools (config.tools in the 3D office): parts hidden by the user,
+  // see-through neighbours, exploded bones, auto-rotation, measuring.
+  hidden: new Set(),
+  ghost: false,
+  explode: 0,
+  autoRotate: false,
+  measure: null,          // { pts: [Vector3...] } while measuring
 };
 
 const chunks = new Map();     // key -> string[]
@@ -66,6 +86,7 @@ const modelCache = new Map(); // key -> { scene, ms }
 
 let renderer, scene, camera, controls, headlight;
 let ui, labels;
+const paint = new PaintLayer({});
 const raycaster = new Raycaster();
 const tmpV = new Vector3();
 
@@ -81,7 +102,8 @@ function setupRenderer() {
   const high = S.quality !== 'low';
   // alpha: the fullscreen viewer can be transparent so the PDF shows through.
   renderer = new WebGLRenderer({ antialias: high, alpha: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, high ? 3 : 1.5));
+  S.maxPixelRatio = Math.min(window.devicePixelRatio || 1, high ? 2.5 : 1.5);
+  renderer.setPixelRatio(S.maxPixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.localClippingEnabled = true;
   document.getElementById('stage').appendChild(renderer.domElement);
@@ -139,10 +161,55 @@ function applyTheme() {
 function onResize() {
   const w = window.innerWidth, h = Math.max(1, window.innerHeight);
   renderer.setSize(w, h);
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  if (ui) ui.setCompact(w < 300 || h < 260);
+  applyViewport();
+  const v = fullView();
+  if (ui) ui.setCompact(v.fw < 300 || v.fh < 260);
   requestRender();
+}
+
+/**
+ * A box bigger than the screen: the WebView covers only the visible part of
+ * it, but the camera keeps framing the WHOLE box (view offset), so zooming
+ * and scrolling the page never re-frames or shrinks the model.
+ */
+function applyViewport() {
+  const w = window.innerWidth, h = Math.max(1, window.innerHeight);
+  const vp = S.vp;
+  const partial = vp && vp.fw > 0 && vp.fh > 0
+    && (Math.abs(vp.fw - w) > 1.5 || Math.abs(vp.fh - h) > 1.5 || Math.abs(vp.x) > 0.5 || Math.abs(vp.y) > 0.5);
+  if (partial) {
+    camera.aspect = vp.fw / vp.fh;
+    camera.setViewOffset(vp.fw, vp.fh, vp.x, vp.y, w, h);
+  } else {
+    if (camera.view && camera.view.enabled) camera.clearViewOffset();
+    camera.aspect = w / h;
+  }
+  camera.updateProjectionMatrix();
+}
+
+/** Full box size and where the WebView window sits in it (CSS px). */
+function fullView() {
+  const w = window.innerWidth, h = Math.max(1, window.innerHeight);
+  const cv = camera && camera.view && camera.view.enabled ? camera.view : null;
+  return cv
+    ? { fw: cv.fullWidth, fh: cv.fullHeight, ox: cv.offsetX, oy: cv.offsetY, w, h }
+    : { fw: w, fh: h, ox: 0, oy: 0, w, h };
+}
+
+const tmpP = new Vector3();
+/** World point -> full-box CSS px (x, y) and NDC depth z. */
+function projectFull(p, out) {
+  const v = tmpP.copy(p).project(camera);
+  const cv = camera.view && camera.view.enabled ? camera.view : null;
+  if (cv) {
+    out.x = cv.offsetX + (v.x * 0.5 + 0.5) * cv.width;
+    out.y = cv.offsetY + (-v.y * 0.5 + 0.5) * cv.height;
+  } else {
+    out.x = (v.x * 0.5 + 0.5) * window.innerWidth;
+    out.y = (-v.y * 0.5 + 0.5) * window.innerHeight;
+  }
+  out.z = v.z;
+  return out;
 }
 
 // ── Render on demand ───────────────────────────────────────────────────────
@@ -154,8 +221,33 @@ function requestRender() {
   requestAnimationFrame(frame);
 }
 
+// Adaptive resolution: when rotating is slow (big tablet screens, older
+// iPads), lower the canvas pixel ratio one step and keep it for the session.
+const PR_STEPS = [2.5, 2, 1.5, 1.25, 1];
+const perf = { last: 0, samples: [], skip: 0 };
+function trackFrameTime(now) {
+  const moving = userInteracting || !!tween;
+  if (!moving) { perf.last = 0; return; }
+  if (perf.last && perf.skip <= 0) perf.samples.push(now - perf.last);
+  else if (perf.skip > 0) perf.skip--;
+  perf.last = now;
+  if (perf.samples.length < 24) return;
+  const sorted = perf.samples.slice().sort((a, b) => a - b);
+  const median = sorted[sorted.length >> 1];
+  perf.samples.length = 0;
+  if (median <= 28) return;
+  const cur = renderer.getPixelRatio();
+  const next = PR_STEPS.find((p) => p < cur - 0.01);
+  if (!next) return;
+  renderer.setPixelRatio(next);
+  renderer.setSize(window.innerWidth, Math.max(1, window.innerHeight));
+  perf.skip = 6; // let the new size settle before measuring again
+  emit('perf', { pixelRatio: next, frameMs: Math.round(median) });
+}
+
 function frame(now) {
   rafPending = false;
+  trackFrameTime(now);
   let keep = false;
   if (tween) keep = stepTween(now) || keep;
   if (controls && controls.update()) keep = true;
@@ -186,6 +278,7 @@ let userInteracting = false;
 let snapshotTimer = null;
 function onControlsStart() {
   userInteracting = true;
+  perf.skip = 3; // first frames of a gesture include touch latency
   tween = null;
   clearTimeout(snapshotTimer);
   emit('interaction', { active: true });
@@ -245,13 +338,11 @@ function fitDistance(dir) {
     hz = Math.max(hz, Math.abs(tmpV.dot(dir)));
   }
   const t = Math.tan(MathUtils.degToRad(camera.fov / 2));
-  const margin = labelsShownInColumns() ? 1.35 : 1.1;
+  // v4: labels never change the framing (they lay out around the model
+  // inside the box), so the model keeps the same size with labels on/off.
+  const margin = 1.1;
   const d = Math.max(hy / t, hx / (t * camera.aspect)) * margin + hz;
   return Math.max(d, 0.05);
-}
-
-function labelsShownInColumns() {
-  return S.labelsVisible && labels && labels.count() > 0 && window.innerWidth >= 220;
 }
 
 function poseForView(name) {
@@ -442,6 +533,8 @@ async function loadModel(msg) {
     }
   }
 
+  // Put exploded bones back before leaving this model (scenes are cached).
+  if (S.explode && explodeInfo.parts) setExplode(0);
   if (S.root) scene.remove(S.root);
   S.key = key;
   S.widget = msg.widget || null;
@@ -462,12 +555,30 @@ async function loadModel(msg) {
     regionColor.set(l.id, regColors[l.id] || l.color || REGION_PALETTE[i % REGION_PALETTE.length]);
   });
   const regByNode = new Map((S.meta.landmarks || []).filter((l) => l.region).map((l) => [l.region, l]));
+  S.partInfo = new Map(((S.meta && S.meta.parts) || []).filter((p) => p && p.id).map((p) => [p.id, p]));
+  // Pen gesture and replayed strokes belong to the previous box.
+  penStroke = null;
+  penQueue = [];
+  stopGrowing();
+  // Extra tools start off for every box.
+  explodeInfo.parts = null;
+  S.hidden = new Set();
+  S.ghost = false;
+  S.explode = 0;
+  if (S.measure) { S.measure = null; clearMeasure(); }
+  if (controls) controls.autoRotate = S.autoRotate = false;
+  S.layerOn = {};
+  S.layerOpacity = {};
+  S.highlight = null;
+  const pkeyCount = new Map();
   S.root.traverse((o) => {
+    if (o.name === '__paint') return;
     if (!o.isMesh) return;
     const reg = regByNode.get(o.name) || (o.parent && regByNode.get(o.parent.name));
     if (reg) {
       const c = regionColor.get(reg.id);
       o.userData.regId = reg.id;
+      o.userData.owner = reg.part || null;
       if (!o.userData.regMaterial) {
         o.userData.regMaterial = true;
         o.material = makeRegionMaterial(c, !!o.geometry.attributes.color);
@@ -482,6 +593,7 @@ async function loadModel(msg) {
     const att = attByNode.get(o.name) || (o.parent && attByNode.get(o.parent.name));
     if (att) {
       o.userData.attId = att.id;
+      o.userData.owner = att.part || null;
       if (!o.userData.attMaterial) {
         o.userData.attMaterial = true;
         o.material = makeAttMaterial(attColors[att.kind] || '#888888');
@@ -496,12 +608,18 @@ async function loadModel(msg) {
       o.userData.boneMaterial = true;
       o.material = makeBoneMaterial(o.material, !!o.geometry.attributes.color);
     }
+    o.userData.pid = partIdOf(o);
+    pkeyCount.set(o.userData.pid, (pkeyCount.get(o.userData.pid) || 0) + 1);
+    o.userData.pkey = o.userData.pid + '#' + (pkeyCount.get(o.userData.pid) - 1);
     S.meshes.push(o);
     S.material = S.material || o.material;
   });
   S.root.updateMatrixWorld(true);
+  paint.setModel(S.meshes, (m) => m.userData.pkey);
   S.box.makeEmpty();
-  for (const m of S.meshes) S.box.expandByObject(m);
+  // Frame the bones: a long vessel or nerve must not shrink the view.
+  const bones = S.meshes.filter((m) => { const p = S.partInfo.get(m.userData.pid); return p && p.kind === 'bone'; });
+  for (const m of (bones.length ? bones : S.meshes)) S.box.expandByObject(m);
   S.box.getCenter(S.center);
   S.radius = S.box.getSize(tmpV).length() / 2;
   camera.near = S.radius / 100;
@@ -530,8 +648,13 @@ async function loadModel(msg) {
   S.stepIndex = -1;
   setClip(S.config.clip || null);
   setXray(!!S.config.xray);
-  const visible = S.config.visible_parts;
-  for (const m of S.meshes) m.visible = !visible || !visible.length || visible.includes(m.name);
+  setPartFilter(S.config.visible_parts);
+  // config.layers_visible: tissue layers shown at start (default: all).
+  if (Array.isArray(S.config.layers_visible)) {
+    for (const L of (S.meta.layers || [])) S.layerOn[L.id] = S.config.layers_visible.includes(L.id);
+  }
+  const lop = S.config.layer_opacity || {};
+  for (const k of Object.keys(lop)) S.layerOpacity[k] = Math.max(0.1, Math.min(1, +lop[k] || 1));
   S.labelIds = Array.isArray(S.config.labels) && S.config.labels.length ? S.config.labels : null;
   if (typeof S.config.labels_visible === 'boolean') S.labelsVisible = S.config.labels_visible;
   labels.setModel(S.items, S.labelIds, S.config.custom_labels || []);
@@ -539,6 +662,7 @@ async function loadModel(msg) {
   const layers = S.config.layers || {};
   setAttVisible(S.attachments.length > 0 && !!(layers.attachments ?? S.config.attachments), true);
   setRegVisible(S.regMeshes.length > 0 && !!(layers.regions ?? S.config.regions), true);
+  refreshParts(true);
   ui.onModelLoaded(S);
   hideMarker();
   emitState();
@@ -547,6 +671,7 @@ async function loadModel(msg) {
   camera.position.copy(pose.pos);
   controls.target.copy(pose.target);
   controls.update();
+  await precompile();
   renderNow();
 
   emit('loaded', {
@@ -559,6 +684,21 @@ async function loadModel(msg) {
   } else {
     scheduleSnapshot();
   }
+}
+
+/**
+ * Compile every shader of this model now (behind the loading spinner)
+ * instead of on the first rotation / first tap: WebKit compiles shaders
+ * lazily and each first use froze the view on iOS.
+ */
+async function precompile() {
+  const hidden = [...S.attMeshes, ...S.regMeshes].filter((m) => !m.visible);
+  for (const m of hidden) m.visible = true;
+  try {
+    if (renderer.compileAsync) await renderer.compileAsync(scene, camera);
+    else renderer.compile(scene, camera);
+  } catch (_) { /* compiling is only an optimisation */ }
+  for (const m of hidden) m.visible = false;
 }
 
 function countTriangles() {
@@ -579,7 +719,7 @@ function setClip(c) {
     m.material.side = S.clip ? DoubleSide : FrontSide;
     m.material.needsUpdate = true;
   }
-  for (const m of [...S.attMeshes, ...S.regMeshes]) {
+  for (const m of [...S.attMeshes, ...S.regMeshes, ...[...paint.skins.values()].map((x) => x.skin)]) {
     m.material.clippingPlanes = S.clip ? [clipPlane] : [];
     m.material.needsUpdate = true;
   }
@@ -604,12 +744,7 @@ function setClip(c) {
 
 function setXray(on) {
   S.xray = !!on;
-  for (const m of S.meshes) {
-    m.material.transparent = S.xray;
-    m.material.opacity = S.xray ? 0.32 : 1;
-    m.material.depthWrite = !S.xray;
-    m.material.needsUpdate = true;
-  }
+  refreshLooks();
   if (S.regMeshes.length) refreshRegions();
   if (ui) ui.syncXray(S.xray);
   emitState();
@@ -618,7 +753,7 @@ function setXray(on) {
 
 function setAttVisible(on, silent) {
   S.attVisible = !!on && S.attMeshes.length > 0;
-  for (const m of S.attMeshes) m.visible = S.attVisible;
+  for (const m of S.attMeshes) m.visible = S.attVisible && ownerShown(m.userData.owner);
   if (labels) labels.setAttVisible(S.attVisible);
   if (!silent) emitState();
   requestRender();
@@ -641,7 +776,7 @@ function refreshRegions() {
   const quizItem = S.quiz && S.quiz.reveal;
   for (const m of S.regMeshes) {
     const id = m.userData.regId;
-    const on = S.regVisible || id === sel || id === quizItem;
+    const on = (S.regVisible || id === sel || id === quizItem) && ownerShown(m.userData.owner);
     m.visible = on;
     if (!on) continue;
     m.material.color.set(m.userData.regColor);
@@ -659,6 +794,232 @@ function setRegVisible(on, silent) {
   refreshRegions();
   if (!silent) emitState();
   scheduleSnapshot();
+}
+
+// ── Parts & tissue layers (v4) ─────────────────────────────────────────────
+// Format 2 models list their meshes in meta.parts ({id, kind, layer}) and
+// group them in meta.layers ({id, parts}): bones, muscles, arteries, veins,
+// nerves, ligaments. A part is shown when the user switched its layer on, or,
+// without a switch, when the config/step part list has it (no list = all).
+
+function partIdOf(o) {
+  if (S.partInfo.has(o.name)) return o.name;
+  if (o.parent && S.partInfo.has(o.parent.name)) return o.parent.name;
+  return o.name;
+}
+
+function layerOf(pid) {
+  const p = S.partInfo.get(pid);
+  if (!p) return null;
+  return p.layer || (p.kind === 'bone' ? 'bones' : null);
+}
+
+function partShown(pid) {
+  if (S.hidden.has(pid)) return false;
+  const lay = layerOf(pid);
+  if (lay && typeof S.layerOn[lay] === 'boolean') return S.layerOn[lay];
+  return !S.partFilter || S.partFilter.has(pid);
+}
+
+/** Landmarks / attachments / regions follow the bone they belong to. */
+function ownerShown(pid) {
+  return !pid || !S.partInfo.has(pid) || partShown(pid);
+}
+
+function layerList() {
+  const out = [];
+  const meta = (S.meta && S.meta.layers) || [];
+  for (const L of meta) {
+    const parts = (L.parts || []).filter((id) => S.partInfo.has(id));
+    if (!parts.length) continue;
+    out.push({
+      id: L.id,
+      n: parts.length,
+      on: parts.some((id) => partShown(id)),
+      opacity: S.layerOpacity[L.id] ?? 1,
+    });
+  }
+  return out;
+}
+
+/** Material alpha (x-ray, layer opacity) and the highlight glow. */
+function refreshLooks() {
+  const selPart = S.selected && S.selected.part;
+  for (const m of S.meshes) {
+    const pid = m.userData.pid;
+    const lay = layerOf(pid);
+    let op = (lay && S.layerOpacity[lay] != null ? S.layerOpacity[lay] : 1) * (S.xray ? 0.32 : 1);
+    // Ghost: everything but the selected part turns see-through.
+    if (S.ghost && selPart && pid !== selPart) op *= 0.2;
+    const mat = m.material;
+    const tr = op < 0.999;
+    if (mat.transparent !== tr) {
+      mat.transparent = tr;
+      mat.depthWrite = !tr;
+      mat.needsUpdate = true;
+    }
+    mat.opacity = op;
+    const hl = (S.highlight && S.highlight.has(pid)) || (selPart && selPart === pid);
+    if (mat.emissive) {
+      mat.emissive.set(hl ? 0xffb02e : 0x000000);
+      mat.emissiveIntensity = hl ? 0.24 : 0;
+    }
+  }
+  requestRender();
+}
+
+function refreshParts(silent) {
+  for (const m of S.meshes) m.visible = partShown(m.userData.pid);
+  for (const m of S.attMeshes) m.visible = S.attVisible && ownerShown(m.userData.owner);
+  if (S.selected && S.selected.part && !partShown(S.selected.part)) selectLandmark(null);
+  refreshRegions();
+  refreshLooks();
+  if (ui && ui.syncLayers) ui.syncLayers(layerList());
+  if (!silent) emitState();
+  scheduleSnapshot();
+}
+
+function setLayer(id, opts, fromUser) {
+  if (!id || !opts) return;
+  if ('visible' in opts) S.layerOn[id] = !!opts.visible;
+  if ('opacity' in opts) S.layerOpacity[id] = Math.max(0.1, Math.min(1, +opts.opacity || 0));
+  refreshParts();
+  if (fromUser && S.recording) emit('event', { w: S.widget, k: 'layer', v: { id, ...opts } });
+}
+
+function setPartFilter(list) {
+  S.partFilter = Array.isArray(list) && list.length ? new Set(list) : null;
+}
+
+// ── Extra tools (v4) ───────────────────────────────────────────────────────
+function setHidden(set) {
+  S.hidden = set;
+  refreshParts();
+}
+
+/** Show only [pid] (and what belongs to it). */
+function isolatePart(pid) {
+  if (!S.partInfo.has(pid)) return;
+  setHidden(new Set([...S.partInfo.keys()].filter((id) => id !== pid)));
+}
+
+function hidePart(pid) {
+  if (!pid) return;
+  const next = new Set(S.hidden);
+  next.add(pid);
+  if (next.size >= S.partInfo.size && S.partInfo.size) return; // keep one
+  setHidden(next);
+}
+
+function setGhost(on) {
+  S.ghost = !!on;
+  refreshLooks();
+  emitState();
+}
+
+function setAutoRotate(on) {
+  S.autoRotate = !!on;
+  controls.autoRotate = S.autoRotate;
+  controls.autoRotateSpeed = 1.4;
+  requestRender();
+  emitState();
+}
+
+/** Bones move apart from the model centre (0 = assembled, 1 = far). */
+const explodeInfo = { parts: null };
+function setExplode(k) {
+  const was = S.explode;
+  S.explode = Math.max(0, Math.min(1, +k || 0));
+  // Step back so the spread-out bones stay in the box.
+  if (controls && was !== S.explode) {
+    const f = (1 + 0.55 * S.explode) / (1 + 0.55 * was);
+    const dir = camera.position.clone().sub(controls.target);
+    camera.position.copy(controls.target).addScaledVector(dir, f);
+    controls.update();
+  }
+  if (!explodeInfo.parts) {
+    // Base positions and part centres, measured once per model.
+    const centres = new Map();
+    const tmpBox = new Box3();
+    for (const m of S.meshes) {
+      const pid = m.userData.pid;
+      if (!centres.has(pid)) centres.set(pid, new Box3());
+      centres.get(pid).union(tmpBox.setFromObject(m));
+    }
+    const all = [...S.meshes, ...S.attMeshes, ...S.regMeshes];
+    for (const m of all) if (!m.userData.basePos) m.userData.basePos = m.position.clone();
+    for (const it of S.items) if (!it.basePos) it.basePos = it.pos.clone();
+    explodeInfo.parts = new Map([...centres].map(([pid, b]) => [pid, b.getCenter(new Vector3())]));
+  }
+  const offsets = new Map();
+  for (const [pid, c] of explodeInfo.parts) {
+    offsets.set(pid, c.clone().sub(S.center).multiplyScalar(S.explode * 0.5));
+  }
+  const m3 = new Matrix3();
+  const inv = new Matrix4();
+  const place = (m, pid) => {
+    const off = offsets.get(pid);
+    if (!m.userData.basePos) return;
+    m.position.copy(m.userData.basePos);
+    if (off && S.explode > 0 && m.parent) {
+      inv.copy(m.parent.matrixWorld).invert();
+      m.position.add(off.clone().applyMatrix3(m3.setFromMatrix4(inv)));
+    }
+  };
+  for (const m of S.meshes) place(m, m.userData.pid);
+  for (const m of [...S.attMeshes, ...S.regMeshes]) place(m, m.userData.owner);
+  for (const it of S.items) {
+    if (!it.basePos) continue;
+    it.pos.copy(it.basePos);
+    const off = it.part && offsets.get(it.part);
+    if (off && S.explode > 0) it.pos.add(off);
+  }
+  S.root.updateMatrixWorld(true);
+  hideMarker();
+  requestRender();
+  emitState();
+  scheduleSnapshot();
+}
+
+// Measure: two taps on the model -> straight distance in mm.
+let measureLine = null;
+function setMeasure(on) {
+  S.measure = on ? { pts: [] } : null;
+  clearMeasure();
+  if (!on) ui.hideInfo();
+  else ui.showInfo({ name: { en: 'Tap two points' }, sub: 'Measure' });
+  emitState();
+}
+
+function clearMeasure() {
+  if (measureLine) {
+    scene.remove(measureLine);
+    measureLine.geometry.dispose();
+    measureLine = null;
+  }
+  hideMarker();
+  requestRender();
+}
+
+function measureTap(hit) {
+  if (!hit) return;
+  const m = S.measure;
+  if (m.pts.length >= 2) { m.pts = []; clearMeasure(); }
+  m.pts.push(hit.point.clone());
+  showMarker(hit.point, 0x111111, S.radius * 0.012);
+  if (m.pts.length < 2) { ui.showInfo({ name: { en: 'Tap the second point' }, sub: 'Measure' }); return; }
+  const [a, b] = m.pts;
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute([a.x, a.y, a.z, b.x, b.y, b.z], 3));
+  measureLine = new Line(g, new LineBasicMaterial({ color: 0x111111, depthTest: false, transparent: true }));
+  measureLine.renderOrder = 11;
+  scene.add(measureLine);
+  // Model units are metres (meta.units), shown in millimetres.
+  const unit = (S.meta && S.meta.units) === 'mm' ? 1 : 1000;
+  const mm = a.distanceTo(b) * unit;
+  ui.showInfo({ name: { en: `${mm.toFixed(1)} mm` }, sub: 'Distance' });
+  emit('measure', { w: S.widget, mm: +mm.toFixed(1) });
+  requestRender();
 }
 
 /** Tool state for the Flutter toolbar (which draws all the buttons). */
@@ -679,6 +1040,14 @@ function emitState() {
     step: S.stepIndex,
     steps: steps.length,
     stepTitle: title,
+    layers: layerList(),
+    selPart: S.selected && S.selected.part ? S.selected.part : null,
+    hidden: S.hidden.size,
+    ghost: S.ghost,
+    explode: S.explode,
+    autoRotate: S.autoRotate,
+    measure: !!S.measure,
+    parts: S.partInfo.size,
   });
 }
 
@@ -742,6 +1111,10 @@ function nearestLandmark(point, factor = 1.6, withoutRegionOnly = false) {
   return best;
 }
 
+function kindText(kind) {
+  return ({ muscle: 'Muscle', artery: 'Artery', vein: 'Vein', nerve: 'Nerve', ligament: 'Ligament' })[kind] || '';
+}
+
 function attKindText(kind) {
   return kind === 'origin' ? 'Origin' : 'Insertion';
 }
@@ -763,21 +1136,27 @@ function selectLandmark(l, fromUser) {
     labels.setHighlight(null);
   }
   refreshRegions();
+  refreshLooks();
+  emitState();
   if (fromUser && S.recording) emit('event', { w: S.widget, k: 'sel', v: l ? l.id : null });
 }
 
 function selectPart(mesh, point) {
-  const part = ((S.meta && S.meta.parts) || []).find((p) => p.id === mesh.name);
-  S.selected = { part: mesh.name };
+  const pid = mesh.userData.pid || mesh.name;
+  const part = S.partInfo.get(pid) || ((S.meta && S.meta.parts) || []).find((p) => p.id === mesh.name);
+  S.selected = { part: pid };
   showMarker(point, 0x2b8a6e, S.radius * 0.014);
-  ui.showInfo({ name: part ? part.name : { en: mesh.name }, def: part && part.def });
+  ui.showInfo({ name: part ? part.name : { en: mesh.name }, def: part && part.def, sub: part && part.kind && part.kind !== 'bone' ? kindText(part.kind) : '' });
   labels.setHighlight(null);
   refreshRegions();
+  refreshLooks();
+  emitState();
 }
 
 function onTap(x, y) {
   const hit = pick(x, y);
   if (S.quiz && S.quiz.active) { quizAnswer(hit); return; }
+  if (S.measure) { measureTap(hit); return; }
   if (!hit) {
     selectLandmark(null, true);
     emit('tap', { part: null, landmark: null });
@@ -798,6 +1177,247 @@ function onDoubleTap(x, y) {
   goTo({ pos: hit.point.clone().addScaledVector(dir, Math.max(dist, controls.minDistance)), target: hit.point.clone() }, 380);
 }
 
+// ── 3D pen ─────────────────────────────────────────────────────────────────
+// One gesture of the PDF pen inside the open 3D box. Only the model is
+// painted: touches on the empty part of the box draw nothing (the PDF under
+// the box is never written on). The paint follows the finger point by point,
+// like ink on the page. A gesture that leaves the model and comes back, or
+// moves onto another part, goes on as a new stroke, so writing is not cut.
+let penStroke = null;   // gesture: { eraser, seg, ids, painted, r }
+let penQueue = [];      // pointer positions not painted yet
+let penRaf = 0;
+
+function penPaints(e) {
+  // Strokes are stored in model space: no painting while bones are apart.
+  return S.pen.on && S.explode === 0 && (S.pen.touch || e.pointerType !== 'touch');
+}
+
+/** World size of one screen pixel at distance d. */
+function worldPerPx(d) {
+  const v = fullView();
+  return (2 * d * Math.tan(MathUtils.degToRad(camera.fov / 2))) / Math.max(1, v.fh);
+}
+
+function penRadius(hit) {
+  return Math.max(worldPerPx(hit.distance) * S.pen.size * 0.5, S.radius * 0.002);
+}
+
+// Triangle grids for fast pen picking, one per mesh, built on first use
+// (and ahead of time while the pen is on).
+const pickers = new WeakMap();
+function pickerOf(m) {
+  let p = pickers.get(m);
+  if (!p) { p = new MeshPicker(m); pickers.set(m, p); }
+  return p;
+}
+
+let warmTimer = 0;
+function warmPickers() {
+  clearTimeout(warmTimer);
+  const todo = S.meshes.filter((m) => m.visible && m.userData.pkey && !pickers.has(m));
+  const next = () => {
+    const m = todo.shift();
+    if (!m || !S.pen.on) return;
+    if (!penStroke) pickerOf(m);
+    else todo.unshift(m); // never in the middle of a stroke
+    warmTimer = setTimeout(next, 30);
+  };
+  warmTimer = setTimeout(next, 150);
+}
+
+/** First paintable surface under a screen point (no attachment patches, no regions). */
+function penPick(x, y) {
+  const rect = renderer.domElement.getBoundingClientRect();
+  const ndc = new Vector2(((x - rect.left) / rect.width) * 2 - 1, -((y - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const vis = S.meshes.filter((m) => m.visible && m.userData.pkey);
+  if (S.clip) {
+    // Rare (pen on a cut model): the plain raycast keeps the hits behind the cut.
+    for (const h of raycaster.intersectObjects(vis, false)) {
+      if (clipPlane.distanceToPoint(h.point) >= 0) return h;
+    }
+    return null;
+  }
+  let best = null;
+  for (const m of vis) {
+    const h = pickerOf(m).raycast(raycaster.ray);
+    if (h && (!best || h.distance < best.distance)) best = h;
+  }
+  return best;
+}
+
+const round5 = (p) => p.toArray().map((v) => +v.toFixed(5));
+
+function penStart(e) {
+  penStroke = { eraser: S.pen.tool === 'eraser', seg: null, ids: [], painted: false, r: 0 };
+  penQueue = [{ x: e.clientX, y: e.clientY, t: e.timeStamp }];
+  penFlush(true); // the first dot shows at once
+}
+
+function penMove(e) {
+  if (!penStroke) return;
+  // Every touch sample, not only one per frame: the line follows the finger.
+  const list = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+  if (list && list.length) {
+    for (const c of list) penQueue.push({ x: c.clientX, y: c.clientY, t: c.timeStamp });
+  } else {
+    penQueue.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
+  }
+  if (!penRaf) penRaf = requestAnimationFrame(() => { penRaf = 0; penFlush(false); });
+}
+
+/** Paints the queued points in order. A slow frame leaves the rest for the
+ * next frame (no point is lost, so the line is not cut); only a long backlog
+ * is thinned. all = paint everything now (end of the gesture). */
+function penFlush(all) {
+  if (!penStroke) { penQueue = []; return; }
+  const t0 = performance.now();
+  let i = 0;
+  while (i < penQueue.length) {
+    penStep(penQueue[i++]);
+    if (!all && performance.now() - t0 > 10) break;
+  }
+  penQueue.splice(0, i);
+  if (penQueue.length > 48) penQueue = penQueue.filter((_, k) => k % 2 === 1 || k === penQueue.length - 1);
+  requestRender();
+  if (penQueue.length && !penRaf) penRaf = requestAnimationFrame(() => { penRaf = 0; penFlush(false); });
+}
+
+function penStep(pt) {
+  const st = penStroke;
+  const hit = penPick(pt.x, pt.y);
+  if (st.eraser) {
+    if (!hit) return;
+    if (!st.r) st.r = penRadius(hit) * 2.5;
+    const ids = paint.eraseAt(hit.point, st.r);
+    if (ids.length) { st.ids.push(...ids); st.painted = true; }
+    return;
+  }
+  if (st.seg && (!hit || hit.object !== st.seg.mesh)) penSegEnd();
+  if (!hit) return;
+  if (!st.seg) penSegStart(hit, pt.t);
+  else penSegAdd(st.seg, hit.point, pt.t);
+}
+
+function penSegStart(hit, t) {
+  const hl = S.pen.tool === 'highlighter';
+  const r = penRadius(hit);
+  const seg = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    m: hit.object.userData.pkey,
+    c: S.pen.color || '#e53935',
+    o: hl ? 0.45 : 1,
+    r: hl ? r * 2.2 : r,
+    p: [round5(hit.point)],
+    d: [0],
+    mesh: hit.object,
+    t0: t,
+  };
+  if (!paint.begin(seg)) return;
+  paint.extend(seg, 0);
+  penStroke.seg = seg;
+  penStroke.painted = true;
+}
+
+function penSegAdd(seg, p, t) {
+  const last = seg.p[seg.p.length - 1];
+  const dx = p.x - last[0], dy = p.y - last[1], dz = p.z - last[2];
+  if (dx * dx + dy * dy + dz * dz < (seg.r * 0.25) ** 2) return;
+  seg.p.push(round5(p));
+  seg.d.push(Math.max(0, Math.round(t - seg.t0)));
+  paint.extend(seg, seg.p.length - 1);
+}
+
+function penSegEnd() {
+  const seg = penStroke && penStroke.seg;
+  if (!seg) return;
+  penStroke.seg = null;
+  const { mesh, t0, ...data } = seg;
+  emit('paint', { w: S.widget, stroke: data });
+}
+
+/** Ends the gesture; true when it painted or erased something. */
+function penEnd() {
+  const st = penStroke;
+  if (!st) return false;
+  if (penRaf) { cancelAnimationFrame(penRaf); penRaf = 0; }
+  penFlush(true);
+  if (st.eraser) {
+    if (st.ids.length) emit('paintErase', { w: S.widget, ids: st.ids });
+  } else {
+    penSegEnd();
+  }
+  penStroke = null;
+  if (st.painted) scheduleSnapshot();
+  return st.painted;
+}
+
+function setPen(m) {
+  S.pen = {
+    on: !!m.on,
+    tool: ['pen', 'highlighter', 'eraser'].includes(m.tool) ? m.tool : 'pen',
+    color: typeof m.color === 'string' ? m.color : S.pen.color,
+    size: Math.max(1, Math.min(40, +m.size || S.pen.size)),
+    touch: m.touch !== false,
+  };
+  if (!S.pen.on && penStroke) penEnd();
+  if (S.pen.on) warmPickers();
+  if (controls) controls.enableRotate = !(S.pen.on && S.pen.touch);
+}
+
+// ── Lecture replay of pen strokes ──────────────────────────────────────────
+// A stroke grows point by point at the speed it was written (its `d` times).
+// The app sends the lecture time about 5 times a second; between two updates
+// the stroke keeps growing on its own for at most 0.7 s.
+const growing = new Map(); // id -> { full, st, at, base }
+let growRaf = 0;
+
+function paintGrow(m) {
+  const now = performance.now();
+  const full = m.stroke;
+  if (full && full.id && !growing.has(full.id)) {
+    if (paint.has(full.id)) return;
+    const timed = Array.isArray(full.d) && Array.isArray(full.p) && full.d.length === full.p.length && full.p.length > 1;
+    if (!timed) { paint.add(full); requestRender(); return; }
+    const st = { ...full, p: [], d: [] };
+    if (!paint.begin(st)) return;
+    growing.set(full.id, { full, st, at: +m.at || 0, base: now });
+  } else {
+    const g = growing.get(full ? full.id : m.id);
+    if (!g) return;
+    g.at = +m.at || 0;
+    g.base = now;
+  }
+  if (!growRaf) growRaf = requestAnimationFrame(tickGrow);
+}
+
+function tickGrow() {
+  growRaf = 0;
+  const now = performance.now();
+  let changed = false, more = false;
+  for (const [id, g] of growing) {
+    const ahead = now - g.base;
+    const cur = g.at + Math.min(ahead, 700);
+    const from = g.st.p.length;
+    let n = from;
+    while (n < g.full.p.length && g.full.d[n] <= cur) n++;
+    if (n > from) {
+      for (let i = from; i < n; i++) { g.st.p.push(g.full.p[i]); g.st.d.push(g.full.d[i]); }
+      paint.extend(g.st, from);
+      changed = true;
+    }
+    if (n >= g.full.p.length) growing.delete(id);
+    else if (ahead < 700) more = true;
+  }
+  if (changed) requestRender();
+  if (more) growRaf = requestAnimationFrame(tickGrow);
+}
+
+function stopGrowing(ids) {
+  if (!ids) growing.clear();
+  else for (const id of ids) growing.delete(id);
+}
+
 function setupPointer() {
   const el = renderer.domElement;
   let down = null;
@@ -805,11 +1425,21 @@ function setupPointer() {
   const pointers = new Set();
   el.addEventListener('pointerdown', (e) => {
     pointers.add(e.pointerId);
+    if (pointers.size > 1 && penStroke) { penEnd(); down = null; return; }
     down = pointers.size === 1 ? { x: e.clientX, y: e.clientY, t: performance.now() } : null;
+    // Pen on: the gesture paints wherever it touches the model, also when it
+    // starts on the empty part of the box.
+    if (pointers.size === 1 && penPaints(e)) {
+      try { el.setPointerCapture(e.pointerId); } catch (_) {}
+      penStart(e);
+    }
   });
-  el.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); down = null; });
+  el.addEventListener('pointermove', (e) => { if (penStroke) penMove(e); });
+  el.addEventListener('pointercancel', (e) => { pointers.delete(e.pointerId); down = null; if (penStroke) penEnd(); });
   el.addEventListener('pointerup', (e) => {
     pointers.delete(e.pointerId);
+    // A pen gesture that drew nothing is still a tap (select, info).
+    if (penStroke && penEnd()) { down = null; return; }
     if (!down) return;
     const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
     const dt = performance.now() - down.t;
@@ -912,6 +1542,13 @@ function applyStep(i) {
     labels.setModel(S.items, st.labels.length ? st.labels : null, S.config.custom_labels || []);
     setLabelsVisible(true);
   }
+  if (Array.isArray(st.parts) || Array.isArray(st.highlight)) {
+    // A build-up step: bone -> + muscle -> + artery ... The step's part list
+    // replaces the user's layer switches until the next step.
+    if (Array.isArray(st.parts)) { setPartFilter(st.parts.length ? st.parts : S.config.visible_parts); S.layerOn = {}; }
+    S.highlight = Array.isArray(st.highlight) && st.highlight.length ? new Set(st.highlight) : null;
+    refreshParts(true);
+  }
   if ('attachments' in st) setAttVisible(!!st.attachments);
   if ('regions' in st) setRegVisible(!!st.regions);
   if ('clip' in st) setClip(st.clip);
@@ -947,12 +1584,20 @@ function sendSnapshot(maxSide = 1024) {
   c.width = Math.max(1, Math.round(src.width * k));
   c.height = Math.max(1, Math.round(src.height * k));
   const g = c.getContext('2d');
-  // JPEG has no alpha: paint the background first (transparent -> white).
-  g.fillStyle = S.bg && S.bg !== 'transparent' ? S.bg : '#ffffff';
-  g.fillRect(0, 0, c.width, c.height);
+  const clear = S.bg === 'transparent';
+  if (!clear) {
+    // JPEG has no alpha: paint the background first.
+    g.fillStyle = S.bg || '#ffffff';
+    g.fillRect(0, 0, c.width, c.height);
+  }
   g.drawImage(src, 0, 0, c.width, c.height);
-  const data = c.toDataURL('image/jpeg', 0.86).split(',')[1] || '';
-  emit('snapshot', { w: S.widget, key: S.key, data });
+  // Transparent viewer: PNG keeps the alpha so the page shows around the model.
+  const data = (clear ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.86)).split(',')[1] || '';
+  // vp: which part of the box this image shows (fractions), for a box
+  // bigger than the screen.
+  const v = fullView();
+  const r4 = (x) => Math.round(x * 10000) / 10000;
+  emit('snapshot', { w: S.widget, key: S.key, data, vp: [r4(v.ox / v.fw), r4(v.oy / v.fh), r4(v.w / v.fw), r4(v.h / v.fh)] });
 }
 
 // ── Commands ───────────────────────────────────────────────────────────────
@@ -995,9 +1640,49 @@ const handlers = {
     else applyStep(m.index | 0);
   },
   state() { emitState(); },
+  layers(m) {
+    if (Array.isArray(m.list)) { for (const it of m.list) setLayer(it.id, it); return; }
+    setLayer(m.id, m);
+  },
+  parts(m) {
+    setPartFilter(m.visible);
+    if (m.reset !== false) S.layerOn = {};
+    S.highlight = Array.isArray(m.highlight) && m.highlight.length ? new Set(m.highlight) : null;
+    refreshParts();
+  },
+  pen(m) { setPen(m || {}); },
+  isolate(m) { if (m.part) isolatePart(m.part); },
+  hide(m) { hidePart(m.part || (S.selected && S.selected.part)); },
+  showAll() { setHidden(new Set()); },
+  ghost(m) { setGhost(m.on); },
+  explode(m) { setExplode(m.k ?? (m.on ? 0.6 : 0)); },
+  autorotate(m) { setAutoRotate(m.on); },
+  measure(m) { setMeasure(m.on); },
+  paint(m) {
+    if (m.replace) { paint.clear(); stopGrowing(); }
+    for (const st of (m.strokes || [])) paint.add(st);
+    if (S.clip) setClip(S.clip);
+    requestRender();
+  },
+  // Lecture replay: {stroke, at} starts a stroke, {id, at} moves it on
+  // (at = ms since the stroke started).
+  paintGrow(m) { paintGrow(m || {}); },
+  paintErase(m) { stopGrowing(m.ids || []); paint.removeIds(m.ids); requestRender(); },
+  paintClear() { stopGrowing(); paint.clear(); requestRender(); scheduleSnapshot(); },
+  viewport(m) {
+    S.vp = m && m.fw > 0 && m.fh > 0 ? { fw: +m.fw, fh: +m.fh, x: +m.x || 0, y: +m.y || 0 } : null;
+    applyViewport();
+    const v = fullView();
+    if (ui) ui.setCompact(v.fw < 300 || v.fh < 260);
+    renderNow();
+  },
   snapshot(m) { sendSnapshot(m.maxSide || 1024); },
   autoSnapshot(m) { S.autoSnapshot = !!m.on; if (S.autoSnapshot) scheduleSnapshot(); },
-  recording(m) { S.recording = !!m.on; },
+  recording(m) {
+    S.recording = !!m.on;
+    // Lecture 3D track: start from the pose the model has now.
+    if (S.recording && S.root) emit('camera', { w: S.widget, pose: cameraPose() });
+  },
   pause() { S.paused = true; },
   resume() { S.paused = false; onResize(); requestRender(); },
   ping() { emit('pong', {}); },
@@ -1049,18 +1734,28 @@ function boot() {
       xray: () => setXray(!S.xray),
       quiz: () => (S.quiz ? quizStop() : quizStart()),
       step: (d) => applyStep((S.stepIndex < 0 ? 0 : S.stepIndex + d)),
+      layer: (id, opts) => setLayer(id, opts, true),
       closeInfo: () => selectLandmark(null, true),
       action: (name) => emit('action', { name }),
     },
   });
   labels = new LabelLayer({
     root: document.getElementById('labels'),
-    camera, getSize: () => ({ w: window.innerWidth, h: window.innerHeight }),
+    camera, view: fullView, project: projectFull,
     lang: S.lang,
     isFacing: (l) => tmpV.copy(camera.position).sub(l.pos).dot(l.nrm) > 0,
-    centerX: () => {
-      const c = S.center.clone().project(camera);
-      return (c.x * 0.5 + 0.5) * window.innerWidth;
+    isShown: (l) => ownerShown(l.part),
+    centerX: () => projectFull(S.center, {}).x,
+    modelRect: () => {
+      // Full-box rect of the model's bounding box.
+      const b = S.box, q = {};
+      let l = Infinity, r = -Infinity, t = Infinity, bt = -Infinity;
+      for (let i = 0; i < 8; i++) {
+        tmpV.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
+        projectFull(tmpV, q);
+        l = Math.min(l, q.x); r = Math.max(r, q.x); t = Math.min(t, q.y); bt = Math.max(bt, q.y);
+      }
+      return { l, r, t, b: bt };
     },
     onTapLabel: (id) => {
       const l = S.items.find((x) => x.id === id);

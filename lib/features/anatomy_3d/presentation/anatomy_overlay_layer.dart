@@ -81,13 +81,22 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
       _measureScheduled = false;
       if (!mounted) return;
       Rect? r;
+      Rect? full;
       final active = s.active;
       if (s.mode == Anatomy3DMode.inline && active != null && !s.pageMoving) {
         final box = _areaKey.currentContext?.findRenderObject();
         if (box is RenderBox && box.hasSize) {
-          r = widget.resolveInlineRect(active, box);
-          if (r != null) r = _limitInline(r, box.size);
+          full = widget.resolveInlineRect(active, box);
+          if (full != null) r = _limitInline(full, box.size);
         }
+      }
+      // The viewer frames the whole box even when the WebView shows only the
+      // visible part of it (zoomed page): the model and its labels scale with
+      // the box instead of being re-framed into the screen.
+      if (s.mode != Anatomy3DMode.inline) {
+        s.setViewport(null, null);
+      } else if (full != null && r != null) {
+        s.setViewport(full, r);
       }
       if (r != _inlineRect) setState(() => _inlineRect = r);
     });
@@ -105,11 +114,12 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
   }
 
   /// Height of the 3D toolbar drawn at the top of this layer.
-  double get _toolbarH => Anatomy3DToolbar.heightFor(s.tools);
+  double get _toolbarH => Anatomy3DToolbar.heightFor(s);
 
   Rect _defaultFloating(Size size) {
     final phone = size.width < 600;
-    final double w = (size.width * (phone ? 0.62 : 0.42)).clamp(200.0, 420.0).toDouble();
+    final double w =
+        (size.width * (phone ? 0.62 : 0.42)).clamp(200.0, 420.0).toDouble();
     final double h = (w * 1.3 + _floatHeader)
         .clamp(240.0, math.max(240.0, size.height - _toolbarH - 60))
         .toDouble();
@@ -122,12 +132,16 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
   }
 
   Rect _clampFloating(Rect r, Size size) {
-    final double w = r.width.clamp(180.0, math.max(180.0, size.width - 8)).toDouble();
-    final double h = r.height.clamp(200.0, math.max(200.0, size.height - 8)).toDouble();
-    final double left =
-        r.left.clamp(4.0 - w * 0.6, math.max(4.0, size.width - w * 0.4)).toDouble();
-    final double top =
-        r.top.clamp(_toolbarH, math.max(_toolbarH, size.height - _floatHeader)).toDouble();
+    final double w =
+        r.width.clamp(180.0, math.max(180.0, size.width - 8)).toDouble();
+    final double h =
+        r.height.clamp(200.0, math.max(200.0, size.height - 8)).toDouble();
+    final double left = r.left
+        .clamp(4.0 - w * 0.6, math.max(4.0, size.width - w * 0.4))
+        .toDouble();
+    final double top = r.top
+        .clamp(_toolbarH, math.max(_toolbarH, size.height - _floatHeader))
+        .toDouble();
     return Rect.fromLTWH(left, top, w, h);
   }
 
@@ -149,9 +163,15 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
           webRect = _inlineRect;
           break;
         case Anatomy3DMode.floating:
-          final f = _clampFloating(s.floatingRect ?? _defaultFloating(_size), _size);
-          webRect = Rect.fromLTRB(f.left, f.top + _floatHeader, f.right, f.bottom);
-          behind.add(Positioned.fromRect(rect: f, child: _floatingFrame()));
+          final f =
+              _clampFloating(s.floatingRect ?? _defaultFloating(_size), _size);
+          webRect =
+              Rect.fromLTRB(f.left, f.top + _floatHeader, f.right, f.bottom);
+          // No background: only the model floats over the PDF (the header
+          // keeps a small backing so it can still be dragged).
+          if (!s.clearBackground) {
+            behind.add(Positioned.fromRect(rect: f, child: _floatingFrame()));
+          }
           chrome.add(_floatingHeader(f));
           chrome.add(_resizeHandle(f));
           break;
@@ -182,6 +202,8 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
       final visible = webRect != null && !s.loading;
       if (webRect != null) _lastWebRect = webRect;
 
+      // The whole box belongs to the 3D viewer: with the PDF pen on, a stroke
+      // paints the model only and never reaches the PDF page under the box.
       return SizedBox.expand(
         key: _areaKey,
         child: Stack(
@@ -194,20 +216,24 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
                 ignoring: !visible,
                 child: AnimatedOpacity(
                   opacity: visible ? 1 : 0,
-                  duration: visible ? const Duration(milliseconds: 150) : Duration.zero,
+                  duration: visible
+                      ? const Duration(milliseconds: 150)
+                      : Duration.zero,
                   child: KeyedSubtree(
                     key: _webKey,
                     child: WebViewWidget(
                       controller: viewer.web,
                       gestureRecognizers: {
-                        Factory<OneSequenceGestureRecognizer>(() => EagerGestureRecognizer()),
+                        Factory<OneSequenceGestureRecognizer>(
+                            () => EagerGestureRecognizer()),
                       },
                     ),
                   ),
                 ),
               ),
             ),
-            if (webRect != null && s.loading) Positioned.fromRect(rect: webRect, child: _loadingBox()),
+            if (webRect != null && s.loading)
+              Positioned.fromRect(rect: webRect, child: _loadingBox()),
             ...chrome,
           ],
         ),
@@ -223,32 +249,137 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
   Widget _loadingBox() {
     final inline = s.mode == Anatomy3DMode.inline;
     final box = s.active;
+    final Color bg = s.needsDownload
+        ? (inline && box != null ? s.inlineBackground(box) : _panel)
+        : s.clearBackground || s.mode == Anatomy3DMode.fullscreen
+            ? Colors.transparent
+            : inline && box != null
+                ? s.inlineBackground(box)
+                : _panel;
     return ColoredBox(
-      color: inline && box != null
-          ? s.inlineBackground(box)
-          : s.mode == Anatomy3DMode.fullscreen
-              ? Colors.transparent
-              : _panel,
+      color: bg,
       child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(
-              width: 26,
-              height: 26,
-              child: CircularProgressIndicator(strokeWidth: 2.4, color: _accent),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              'جارٍ تحميل النموذج…',
-              textDirection: TextDirection.rtl,
-              style: TextStyle(
-                fontFamily: 'Cairo',
-                fontSize: 12,
-                color: inline ? const Color(0xFF6B6880) : _fg.withValues(alpha: 0.7),
+        child: s.needsDownload
+            ? _downloadCard()
+            : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(
+                    width: 26,
+                    height: 26,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2.4, color: _accent),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'جارٍ تحميل النموذج…',
+                    textDirection: TextDirection.rtl,
+                    style: TextStyle(
+                      fontFamily: 'Cairo',
+                      fontSize: 12,
+                      color: inline
+                          ? const Color(0xFF6B6880)
+                          : _fg.withValues(alpha: 0.7),
+                    ),
+                  ),
+                ],
               ),
-            ),
-          ],
+      ),
+    );
+  }
+
+  /// The model is not on the device yet: one tap downloads it and keeps it.
+  Widget _downloadCard() {
+    final model = s.active?.model;
+    final bytes = model?.sizeBytes;
+    final size = bytes == null
+        ? ''
+        : bytes >= 1024 * 1024
+            ? ' (${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB)'
+            : ' (${(bytes / 1024).ceil()} KB)';
+    final p = s.downloadProgress;
+    final downloading = p != null;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Container(
+          width: 230,
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          decoration: BoxDecoration(
+            color: _panel,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: const [
+              BoxShadow(
+                  color: Color(0x22000000),
+                  blurRadius: 12,
+                  offset: Offset(0, 3))
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.view_in_ar_rounded, color: _accent, size: 28),
+              const SizedBox(height: 6),
+              Text(
+                'نموذج ثلاثي الأبعاد',
+                style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    color: _fg),
+              ),
+              Text(
+                'يُنزَّل مرة واحدة ويبقى محفوظاً على جهازك',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 11.5,
+                    color: _fg.withValues(alpha: 0.65)),
+              ),
+              const SizedBox(height: 10),
+              if (downloading)
+                Column(
+                  children: [
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: p < 0 ? null : p,
+                        minHeight: 6,
+                        color: _accent,
+                        backgroundColor: _accent.withValues(alpha: 0.15),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      p < 0
+                          ? 'جارٍ التنزيل…'
+                          : 'جارٍ التنزيل ${(p * 100).round()}%',
+                      style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 12,
+                          color: _fg.withValues(alpha: 0.75)),
+                    ),
+                  ],
+                )
+              else
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: _accent,
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10)),
+                    ),
+                    onPressed: s.startDownload,
+                    icon: const Icon(Icons.download_rounded, size: 18),
+                    label: Text('تنزيل$size',
+                        style: const TextStyle(
+                            fontFamily: 'Cairo', fontWeight: FontWeight.w700)),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -259,7 +390,10 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
       decoration: BoxDecoration(
         color: _panel,
         borderRadius: BorderRadius.circular(14),
-        boxShadow: const [BoxShadow(color: Color(0x55000000), blurRadius: 18, offset: Offset(0, 6))],
+        boxShadow: const [
+          BoxShadow(
+              color: Color(0x55000000), blurRadius: 18, offset: Offset(0, 6))
+        ],
       ),
     );
   }
@@ -290,27 +424,44 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
           s.floatingRect = _clampFloating(cur.shift(d.delta), _size);
           setState(() {});
         },
-        child: Row(
-          children: [
-            const SizedBox(width: 6),
-            Icon(Icons.drag_indicator_rounded, size: 18, color: _fg.withValues(alpha: 0.5)),
-            Expanded(
-              child: Text(
-                _title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5, color: _fg),
+        child: Container(
+          decoration: s.clearBackground
+              ? BoxDecoration(
+                  color: _panel.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(10),
+                  boxShadow: const [
+                    BoxShadow(
+                        color: Color(0x33000000),
+                        blurRadius: 8,
+                        offset: Offset(0, 2))
+                  ],
+                )
+              : null,
+          child: Row(
+            children: [
+              const SizedBox(width: 6),
+              Icon(Icons.drag_indicator_rounded,
+                  size: 18, color: _fg.withValues(alpha: 0.5)),
+              Expanded(
+                child: Text(
+                  _title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontWeight: FontWeight.w700, fontSize: 12.5, color: _fg),
+                ),
               ),
-            ),
-            if (s.active != null)
-              _headerIcon(Icons.vertical_align_center_rounded, 'اذهب إلى الصفحة', () {
-                final page = s.active!.pageNumber;
-                widget.onGoToPage?.call(page);
-                s.setMode(Anatomy3DMode.inline);
-              }),
-            _headerIcon(Icons.close_rounded, 'إغلاق', s.close),
-            const SizedBox(width: 2),
-          ],
+              if (s.active != null)
+                _headerIcon(
+                    Icons.vertical_align_center_rounded, 'اذهب إلى الصفحة', () {
+                  final page = s.active!.pageNumber;
+                  widget.onGoToPage?.call(page);
+                  s.setMode(Anatomy3DMode.inline);
+                }),
+              _headerIcon(Icons.close_rounded, 'إغلاق', s.close),
+              const SizedBox(width: 2),
+            ],
+          ),
         ),
       ),
     );
@@ -327,7 +478,8 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
         behavior: HitTestBehavior.opaque,
         onPanUpdate: (d) {
           final cur = s.floatingRect ?? _defaultFloating(_size);
-          final next = Rect.fromLTRB(cur.left + d.delta.dx, cur.top, cur.right, cur.bottom + d.delta.dy);
+          final next = Rect.fromLTRB(cur.left + d.delta.dx, cur.top, cur.right,
+              cur.bottom + d.delta.dy);
           if (next.width < 180 || next.height < 200) return;
           s.floatingRect = _clampFloating(next, _size);
           setState(() {});
@@ -340,7 +492,8 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
               color: _accent,
               borderRadius: BorderRadius.circular(5),
             ),
-            child: const Icon(Icons.open_in_full_rounded, size: 11, color: Colors.white),
+            child: const Icon(Icons.open_in_full_rounded,
+                size: 11, color: Colors.white),
           ),
         ),
       ),
@@ -355,17 +508,21 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
       builder: (ctx) => Directionality(
         textDirection: TextDirection.rtl,
         child: AlertDialog(
-          title: const Text('المصدر والترخيص', style: TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w800)),
+          title: const Text('المصدر والترخيص',
+              style:
+                  TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w800)),
           content: SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(model.titleFor('en'), style: const TextStyle(fontWeight: FontWeight.w700)),
+                Text(model.titleFor('en'),
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
                 const SizedBox(height: 8),
                 Directionality(
                   textDirection: TextDirection.ltr,
-                  child: Text(model.attribution, style: const TextStyle(fontSize: 12.5, height: 1.45)),
+                  child: Text(model.attribution,
+                      style: const TextStyle(fontSize: 12.5, height: 1.45)),
                 ),
                 const SizedBox(height: 10),
                 const Directionality(
@@ -379,7 +536,10 @@ class _AnatomyOverlayLayerState extends State<AnatomyOverlayLayer> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('حسناً', style: TextStyle(fontFamily: 'Cairo'))),
+            TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child:
+                    const Text('حسناً', style: TextStyle(fontFamily: 'Cairo'))),
           ],
         ),
       ),

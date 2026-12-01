@@ -2,20 +2,30 @@
 //  - "atlas": labels in a left and a right column, sorted by height (wide views)
 //  - "tags":  small pills next to the point (narrow inline boxes)
 // Labels whose landmark faces away from the camera are hidden.
+// v4: layout happens in the coordinates of the WHOLE box (view()), which may
+// be bigger than the WebView window when the page is zoomed; labels stay
+// inside the box and their size follows the box size.
 
 import { Vector3 } from 'three';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 export class LabelLayer {
-  constructor({ root, camera, getSize, lang, isFacing, centerX, onTapLabel }) {
+  constructor({ root, camera, view, project, lang, isFacing, isShown, centerX, modelRect, onTapLabel }) {
     this.root = root;
     this.camera = camera;
-    this.getSize = getSize;
+    this.view = view;
+    this.project = project;
+    this.isShown = isShown;
+    this._p = {};
+    this._fs = 0;
     this.lang = lang || 'en';
     this.attVisible = false;
     this.isFacing = isFacing;
     this.centerX = centerX;
+    // Screen rect of the model {l, r, t, b}: label columns sit next to it
+    // instead of at the screen edges (wide tablet screens).
+    this.modelRect = modelRect;
     this.onTapLabel = onTapLabel;
     this.visible = true;
     this.highlight = null;
@@ -74,13 +84,14 @@ export class LabelLayer {
     const ids = this.regionIds === undefined ? [] : this.regionIds;
     const on = ids === null || ids.includes(e.id);
     e.el.classList.toggle('att', on);
+    e._measured = false; // the colour dot changes the label width
     if (on) e.el.style.setProperty('--att', e.regColor);
     else e.el.style.removeProperty('--att');
     e.dot.style.fill = on ? e.regColor : '';
   }
 
   _renderText() {
-    const { w } = this.getSize();
+    const w = this.view().fw;
     const showSecond = this.lang === 'ar' && w >= 380;
     for (const e of this.entries) {
       const n = e.name || {};
@@ -111,22 +122,44 @@ export class LabelLayer {
     for (const e of this.entries) e.el.classList.toggle('hl', e.id === id);
   }
 
+  /** Label font size from the box size: grows smoothly when the page zooms. */
+  _fontFor(fw, fh) {
+    const m = Math.min(fw, fh);
+    return Math.round(Math.max(9, Math.min(26, 7 + m * 0.012)) * 2) / 2;
+  }
+
   update() {
     if (!this.visible || !this.entries.length) return;
-    const { w, h } = this.getSize();
-    this.svg.setAttribute('width', w);
-    this.svg.setAttribute('height', h);
-    const tags = w < 300;
+    const V = this.view();
+    const w = V.fw, h = V.fh;
+    this.ox = V.ox;
+    this.oy = V.oy;
+    this.svg.setAttribute('width', V.w);
+    this.svg.setAttribute('height', V.h);
+    const fs = this._fontFor(w, h);
+    if (fs !== this._fs) {
+      this._fs = fs;
+      this.root.style.setProperty('--lfs', fs + 'px');
+      this.root.style.setProperty('--lcol', Math.round(Math.min(fs * 14, w * 0.3)) + 'px');
+      for (const e of this.entries) e._measured = false;
+    }
+    const colW = Math.min(fs * 14, w * 0.3);
+    // Columns beside the model when the box has room for them, else small
+    // tags next to the points (the model is never shrunk for the labels).
+    const mr = this.modelRect ? this.modelRect() : null;
+    const room = mr ? Math.max(mr.l, w - mr.r) : w;
+    const tags = w < 300 || room < colW * 0.55;
     this.root.classList.toggle('tags', tags);
 
     const shown = [];
+    const q = this._p;
     for (const e of this.entries) {
-      const v = this._v.copy(e.pos).project(this.camera);
-      const onScreen = v.z < 1 && v.x > -1.05 && v.x < 1.05 && v.y > -1.05 && v.y < 1.05;
+      this.project(e.pos, q);
+      const onScreen = q.z < 1 && q.x > -0.03 * w && q.x < 1.03 * w && q.y > -0.03 * h && q.y < 1.03 * h;
       const facing = e.nrm ? this.isFacing(e) : true;
-      e.sx = (v.x * 0.5 + 0.5) * w;
-      e.sy = (-v.y * 0.5 + 0.5) * h;
-      const layerOn = !e.att || this.attVisible;
+      e.sx = q.x;
+      e.sy = q.y;
+      const layerOn = (!e.att || this.attVisible) && (!e.landmark || !this.isShown || this.isShown(e.landmark));
       const show = layerOn && onScreen && (facing || e.id === this.highlight);
       e.show = show;
       if (!show) {
@@ -146,7 +179,7 @@ export class LabelLayer {
       shown.push(e);
     }
     if (tags) this._layoutTags(shown, w, h);
-    else this._layoutAtlas(shown, w, h);
+    else this._layoutAtlas(shown, w, h, colW, mr);
   }
 
   _layoutTags(shown, w, h) {
@@ -180,12 +213,15 @@ export class LabelLayer {
     }
   }
 
-  _layoutAtlas(shown, w, h) {
+  _layoutAtlas(shown, w, h, colW, mr) {
     const cx = this.centerX ? this.centerX() : w / 2;
     const left = [], right = [];
     for (const e of shown) (e.sx < cx ? left : right).push(e);
     const pad = 8;
-    const colW = Math.min(170, w * 0.3);
+    const gap = 26;
+    // Column x: just outside the model, never past the screen edge.
+    const leftX = mr ? Math.max(pad, Math.min(cx - colW - gap, mr.l - gap - colW)) : pad;
+    const rightX = mr ? Math.min(w - pad - colW, Math.max(cx + gap, mr.r + gap)) : w - pad - colW;
     const place = (list, isLeft) => {
       list.sort((a, b) => a.sy - b.sy);
       const ys = [];
@@ -204,8 +240,8 @@ export class LabelLayer {
       list.forEach((e, i) => {
         const y = Math.max(pad, ys[i]);
         const width = Math.min(e.w, colW);
-        const x = isLeft ? pad + (colW - width) : w - pad - colW;
-        const ax = isLeft ? pad + colW + 3 : w - pad - colW - 3;
+        const x = isLeft ? leftX + (colW - width) : rightX;
+        const ax = isLeft ? leftX + colW + 3 : rightX - 3;
         this._place(e, x, y, ax, y + e.h / 2);
       });
     };
@@ -214,13 +250,16 @@ export class LabelLayer {
   }
 
   _place(e, x, y, ax, ay) {
-    e.el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
-    e.line.setAttribute('x1', ax.toFixed(1));
-    e.line.setAttribute('y1', ay.toFixed(1));
-    e.line.setAttribute('x2', e.sx.toFixed(1));
-    e.line.setAttribute('y2', e.sy.toFixed(1));
-    e.dot.setAttribute('cx', e.sx.toFixed(1));
-    e.dot.setAttribute('cy', e.sy.toFixed(1));
+    // Laid out in whole-box coordinates, drawn in the WebView window.
+    const ox = this.ox || 0, oy = this.oy || 0;
+    const sx = e.sx - ox, sy = e.sy - oy;
+    e.el.style.transform = `translate(${(x - ox).toFixed(1)}px, ${(y - oy).toFixed(1)}px)`;
+    e.line.setAttribute('x1', (ax - ox).toFixed(1));
+    e.line.setAttribute('y1', (ay - oy).toFixed(1));
+    e.line.setAttribute('x2', sx.toFixed(1));
+    e.line.setAttribute('y2', sy.toFixed(1));
+    e.dot.setAttribute('cx', sx.toFixed(1));
+    e.dot.setAttribute('cy', sy.toFixed(1));
     const hl = e.id === this.highlight;
     e.line.setAttribute('class', hl ? 'hl' : '');
     e.dot.setAttribute('class', hl ? 'hl' : '');

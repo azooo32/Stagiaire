@@ -8,31 +8,37 @@
 :root {
   --fg: #1d1b2e; --muted: #6b6880; --accent: #5b35f5; --panel: rgba(255,255,255,.94);
   --line: rgba(40,30,90,.55); --chip: #f1eefc; --ok: #1f9d55; --bad: #d64545; --shadow: 0 2px 10px rgba(0,0,0,.14);
+  --labelbg: rgba(255,255,255,.80);
+  /* Label text follows the viewer size: ~10.5px on small phones, 13px on tablets. */
+  --lfs: clamp(10px, calc(0.9vmin + 7px), 13px);
 }
 body.dark {
   --fg: #f2f0fb; --muted: #a9a5c0; --accent: #9d84ff; --panel: rgba(36,32,56,.94);
-  --line: rgba(220,210,255,.6); --chip: #2f2a48;
+  --line: rgba(220,210,255,.6); --chip: #2f2a48; --labelbg: rgba(30,27,48,.80);
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; touch-action: none;
   font-family: 'Cairo', 'Noto Sans Arabic', 'Noto Naskh Arabic', 'Geeza Pro', system-ui, sans-serif; color: var(--fg);
   -webkit-user-select: none; user-select: none; }
 #stage, #stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-#labels { position: absolute; inset: 0; pointer-events: none; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
 .label-lines { position: absolute; left: 0; top: 0; overflow: visible; }
-.label-lines line { stroke: var(--line); stroke-width: 1; }
+.label-lines line { stroke: var(--line); stroke-width: .9; }
 .label-lines circle { fill: var(--accent); stroke: #fff; stroke-width: 1; }
 .label-lines .hl { stroke: var(--accent); stroke-width: 1.8; }
 .label-box { position: absolute; inset: 0; }
-.label { position: absolute; left: 0; top: 0; pointer-events: auto; max-width: min(170px, 30vw);
-  background: var(--panel); border-radius: 8px; padding: 2px 7px; box-shadow: var(--shadow);
-  font-size: 12.5px; line-height: 1.35; display: flex; flex-direction: column; will-change: transform; }
-.label .l1 { font-weight: 700; }
-.label .l2 { font-size: 10.5px; color: var(--muted); direction: ltr; unicode-bidi: isolate; text-align: inherit; }
-.label.hl { outline: 2px solid var(--accent); }
+/* Light labels: plain text on a soft translucent backing, no card/shadow. */
+.label { position: absolute; left: 0; top: 0; pointer-events: auto; max-width: var(--lcol, min(170px, 30vw));
+  background: var(--labelbg); border-radius: 5px; padding: 0 5px;
+  font-size: var(--lfs); line-height: 1.4; display: flex; flex-direction: column; will-change: transform; }
+.label .l1 { font-weight: 600; }
+.label .l2 { font-size: max(9px, calc(var(--lfs) - 2.5px)); color: var(--muted); direction: ltr; unicode-bidi: isolate; text-align: inherit; }
+.label.hl { outline: 1.5px solid var(--accent); background: var(--panel); }
 .label.custom { background: #fff7d6; color: #3d3200; }
-.label.att { border-inline-start: 3px solid var(--att, #888); }
-#labels.tags .label { font-size: 11px; padding: 1px 6px; max-width: 60vw; border-radius: 10px; }
+/* Coloured parts / attachments: small colour dot before the name. */
+.label.att .l1::before { content: ''; display: inline-block; width: .62em; height: .62em; border-radius: 50%;
+  background: var(--att, #888); margin-inline-end: .35em; vertical-align: .05em; }
+#labels.tags .label { font-size: calc(var(--lfs) - 1px); padding: 0 5px; max-width: 60vw; border-radius: 8px; }
 #labels.tags .label .l2 { display: none; }
 
 #ui { position: absolute; inset: 0; pointer-events: none; }
@@ -59,6 +65,10 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #fff; touch-
 .views-pop { display: grid; grid-template-columns: repeat(3, auto); gap: 6px; }
 .clip-pop { display: flex; flex-direction: column; gap: 8px; min-width: 230px; }
 .clip-pop .seg, .clip-pop .row { display: flex; gap: 6px; justify-content: center; }
+.layers-pop { display: flex; flex-direction: column; gap: 6px; min-width: 220px; }
+.layers-pop .lrow { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
+.layers-pop .chip { min-width: 90px; }
+.layers-pop input { width: 110px; }
 .clip-range { width: 100%; accent-color: var(--accent); }
 .info { position: absolute; left: 8px; right: 8px; bottom: 70px; margin: 0 auto; max-width: 420px; background: var(--panel);
   border-radius: 14px; padding: 9px 12px 10px; box-shadow: var(--shadow); text-align: start; }

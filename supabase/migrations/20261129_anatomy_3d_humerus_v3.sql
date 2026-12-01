@@ -5,8 +5,11 @@
 --     "colour bone parts" tool shows all of them (config.layers.regions);
 --   * muscle attachment areas (origins blue, insertions red).
 -- Data-only change; touches only the humerus model row and this test PDF's boxes.
--- Apply ONLY after the app build that bundles assets/anatomy_models/humerus-left/v3.glb
--- is installed (older builds bundle v1 only and the Storage bucket is empty).
+-- The app no longer bundles v3: students download it once from Storage (button in
+-- the 3D box) and it stays on the device. Apply ONLY after:
+--   1. tools/anatomy_pipeline/out/humerus-left/v3/model.glb is uploaded to the
+--      public bucket `anatomy-models` at  humerus-left/v3/model.glb
+--   2. the app build with the download button is installed.
 
 UPDATE public.anatomy_models SET
   version = 3,

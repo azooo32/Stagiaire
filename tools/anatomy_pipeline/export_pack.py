@@ -13,6 +13,11 @@ Output (in --out):
   meta.json      parts, landmarks (p, n, r, names, definitions), attachments, axes, bounds.
 Then compress with compress.sh (gltf-transform meshopt).
 
+A pack holds one bone (keys at the top, meta format 1) or several bones in "bones"
+plus optional "layers": Z-Anatomy muscles, vessels (curves, exported as their beveled
+tubes), nerves and ligaments, each its own node coloured by kind (meta format 2,
+meta.parts[].kind / .layer and meta.layers).
+
 Landmarks come from Z-Anatomy's label lines ("<label>.j"): a 2-vertex mesh whose
 vertex closest to the bone is the anchor point. Labels exist on the right side only,
 so for a left pack they are mirrored on X and snapped to the left bone surface.
@@ -176,132 +181,204 @@ def write_glb(path, meshes):
         f.write(binary)
 
 
+# Layer objects (muscles, vessels, nerves, ligaments): base colour (linear RGB) per kind, and
+# the colour of faces whose material is "Tendon" (muscles) in Z-Anatomy.
+LAYER_RGB = {
+    "muscle": (0.56, 0.12, 0.10),
+    "artery": (0.74, 0.07, 0.06),
+    "vein": (0.10, 0.20, 0.62),
+    "nerve": (0.90, 0.76, 0.22),
+    "ligament": (0.78, 0.76, 0.60),
+    "bone": (0.82, 0.60, 0.38),
+}
+TENDON_RGB = (0.86, 0.83, 0.74)
+
+
+def material_index(obj, prefix):
+    return next((i for i, slot in enumerate(obj.material_slots)
+                 if slot.material and slot.material.name.lower().startswith(prefix)), -1)
+
+
 def main():
     args = parse_args()
     pack = json.load(open(args["pack"], encoding="utf-8"))
     out_dir = args["out"]
     os.makedirs(out_dir, exist_ok=True)
 
-    src = bpy.data.objects[pack["source_object"]]
-    verts, normals, tris, tri_mats = evaluated_world_mesh(src, pack.get("subdivision_levels", 0))
-    cart_index = next((i for i, slot in enumerate(src.material_slots)
-                       if slot.material and slot.material.name.lower().startswith("cartilage")), -1)
+    # A pack is either one bone (keys at the top, format 1) or several bones in "bones"
+    # plus optional "layers" (muscles, vessels, nerves, ligaments shown with the bones).
+    multi = "bones" in pack or bool(pack.get("layers"))
+    bones = pack.get("bones") or [pack]
+    report = []
 
-    lo = Vector((min(v.x for v in verts), min(v.y for v in verts), min(v.z for v in verts)))
-    hi = Vector((max(v.x for v in verts), max(v.y for v in verts), max(v.z for v in verts)))
+    geo = []
+    for b in bones:
+        src = bpy.data.objects[b["source_object"]]
+        verts, normals, tris, tri_mats = evaluated_world_mesh(src, b.get("subdivision_levels", 0))
+        geo.append({"verts": verts, "normals": normals, "tris": tris, "mats": tri_mats,
+                    "cart": material_index(src, "cartilage")})
+    layer_geo = []
+    for L in pack.get("layers") or []:
+        o = bpy.data.objects.get(L["source_object"])
+        if o is None or o.type not in ("MESH", "CURVE"):
+            report.append(f"MISSING layer object {L['source_object']}")
+            continue
+        v, n, t, m = evaluated_world_mesh(o, L.get("subdivision_levels", 0))
+        if not t:
+            report.append(f"SKIP layer {L['source_object']} (no faces)")
+            continue
+        layer_geo.append((L, v, n, t, m, material_index(o, "tendon")))
+
+    every = [v for g in geo for v in g["verts"]] + [v for lg in layer_geo for v in lg[1]]
+    lo = Vector((min(v.x for v in every), min(v.y for v in every), min(v.z for v in every)))
+    hi = Vector((max(v.x for v in every), max(v.y for v in every), max(v.z for v in every)))
     center = (lo + hi) / 2
 
-    bvh_pack = BVHTree.FromPolygons(verts, tris)
-    side_obj = bpy.data.objects[pack["label_parent"]]
-    sv, _, st, _ = evaluated_world_mesh(side_obj, 0)
-    bvh_side = BVHTree.FromPolygons(sv, st)
-
     landmarks = []
-    anchors = {}
-    report = []
-    for lm in pack["landmarks"]:
-        a = line_anchor(lm["label"], bvh_side)
-        if a is None:
-            report.append(f"MISSING line for {lm['id']} ({lm['label']})")
-            continue
-        if pack.get("mirror_labels_x"):
-            a = Vector((-a.x, a.y, a.z))
-        p, n, _, dist = bvh_pack.find_nearest(a)
-        anchors[lm["id"]] = p
-        report.append(f"{lm['id']}: snap distance {dist * 1000:.2f} mm")
-        pg = to_gltf(p - center)
-        ng = to_gltf(n).normalized()
-        landmarks.append({
-            "id": lm["id"], "part": pack["part_id"],
-            "p": [round(c, 5) for c in pg], "n": [round(c, 4) for c in ng],
-            "r": lm.get("r", 0.008), "name": lm["name"], "def": lm.get("def", {}),
-        })
-
-    positions = [tuple(round(c, 6) for c in to_gltf(v - center)) for v in verts]
-    gl_normals = [tuple(to_gltf(n).normalized()) for n in normals]
-    colors = shades = None
-    if pack.get("bake_shading", True):
-        colors, shades = surface_detail.bake_vertex_colors(
-            verts, normals, tris, tri_mats, cart_index,
-            bone_rgb=tuple(pack.get("bone_rgb", (0.90, 0.86, 0.77))),
-            cart_rgb=tuple(pack.get("cartilage_rgb", (0.80, 0.86, 0.92))),
-            return_shade=True)
-        report.append(f"baked vertex shading (cartilage material index {cart_index})")
-    glb_meshes = [{"name": pack["part_id"], "material": "bone", "positions": positions,
-                   "normals": gl_normals, "indices": tris, "colors": colors,
-                   "color": [1.0, 1.0, 1.0, 1.0] if colors else [0.90, 0.86, 0.77, 1.0]}]
-
-    # Landmark regions: the bone area each landmark names (highlighted on tap).
-    regions = surface_detail.compute_regions(pack["landmarks"], anchors, verts, normals, tris,
-                                             tri_mats, cart_index, report)
-    for lmk in landmarks:
-        weights = regions.get(lmk["id"])
-        if not weights:
-            continue
-        rv, rn, rt, rc = surface_detail.region_patch(weights, verts, normals, tris, shades)
-        node = "reg_" + lmk["id"]
-        glb_meshes.append({
-            "name": node, "material": "region",
-            "positions": [tuple(round(x, 6) for x in to_gltf(v - center)) for v in rv],
-            "normals": [tuple(to_gltf(nv).normalized()) for nv in rn],
-            "indices": rt, "colors": rc, "color": [1.0, 1.0, 1.0, 1.0],
-        })
-        lmk["region"] = node
-
-    # Muscle attachments (origins / insertions).
     attachments = []
-    att_cfg = pack.get("attachments")
-    if att_cfg:
-        kinds = att_cfg.get("kinds", {"o": "origin", "e": "insertion"})
-        info = att_cfg.get("info", {})
-        coll = bpy.data.collections.get(att_cfg["collection"])
-        objs = sorted((o for o in (coll.all_objects if coll else [])
-                       if o.type == "MESH" and o.parent is not None
-                       and o.parent.name == att_cfg["parent"]), key=lambda o: o.name)
-        for o in objs:
-            base, _, code = o.name.rpartition(".")
-            kind = kinds.get(code[:1])
-            if not base or kind is None:
-                report.append(f"SKIP attachment {o.name} (unknown suffix)")
+    glb_meshes = []
+    used_att_ids = set()
+    for b, g in zip(bones, geo):
+        verts, normals, tris, tri_mats, cart_index = g["verts"], g["normals"], g["tris"], g["mats"], g["cart"]
+        bvh_pack = BVHTree.FromPolygons(verts, tris)
+        side_obj = bpy.data.objects[b["label_parent"]]
+        sv, _, st, _ = evaluated_world_mesh(side_obj, 0)
+        bvh_side = BVHTree.FromPolygons(sv, st)
+
+        bone_landmarks = []
+        anchors = {}
+        for lm in b["landmarks"]:
+            a = line_anchor(lm["label"], bvh_side)
+            if a is None:
+                report.append(f"MISSING line for {lm['id']} ({lm['label']})")
                 continue
-            meta_info = info.get(base, {})
-            att_id = meta_info.get("id") or base.lower().replace(" muscle", "").replace(" ", "_")
-            att_id = f"{att_id}_{'o' if kind == 'origin' else 'i'}"
-            av, an, at, _ = evaluated_world_mesh(o, 0)
-            if not at:
-                report.append(f"SKIP attachment {o.name} (no faces)")
+            if b.get("mirror_labels_x"):
+                a = Vector((-a.x, a.y, a.z))
+            p, n, _, dist = bvh_pack.find_nearest(a)
+            anchors[lm["id"]] = p
+            report.append(f"{lm['id']}: snap distance {dist * 1000:.2f} mm")
+            pg = to_gltf(p - center)
+            ng = to_gltf(n).normalized()
+            bone_landmarks.append({
+                "id": lm["id"], "part": b["part_id"],
+                "p": [round(c, 5) for c in pg], "n": [round(c, 4) for c in ng],
+                "r": lm.get("r", 0.008), "name": lm["name"], "def": lm.get("def", {}),
+            })
+
+        positions = [tuple(round(c, 6) for c in to_gltf(v - center)) for v in verts]
+        gl_normals = [tuple(to_gltf(n).normalized()) for n in normals]
+        colors = shades = None
+        if pack.get("bake_shading", True):
+            colors, shades = surface_detail.bake_vertex_colors(
+                verts, normals, tris, tri_mats, cart_index,
+                bone_rgb=tuple(b.get("bone_rgb", pack.get("bone_rgb", (0.90, 0.86, 0.77)))),
+                cart_rgb=tuple(b.get("cartilage_rgb", pack.get("cartilage_rgb", (0.80, 0.86, 0.92)))),
+                return_shade=True)
+            report.append(f"baked vertex shading (cartilage material index {cart_index})")
+        glb_meshes.append({"name": b["part_id"], "material": "bone", "positions": positions,
+                           "normals": gl_normals, "indices": tris, "colors": colors,
+                           "color": [1.0, 1.0, 1.0, 1.0] if colors else [0.90, 0.86, 0.77, 1.0]})
+
+        # Landmark regions: the bone area each landmark names (highlighted on tap).
+        regions = surface_detail.compute_regions(b["landmarks"], anchors, verts, normals, tris,
+                                                 tri_mats, cart_index, report)
+        for lmk in bone_landmarks:
+            weights = regions.get(lmk["id"])
+            if not weights:
                 continue
-            c = Vector((0, 0, 0))
-            for v in av:
-                c += v
-            c /= len(av)
-            bp, bn, _, dist = bvh_pack.find_nearest(c)
-            radius = max((v - c).length for v in av)
-            report.append(f"att {att_id}: {o.name}, {len(at)} tris, centre->bone {dist * 1000:.2f} mm,"
-                          f" radius {radius * 1000:.1f} mm")
+            rv, rn, rt, rc = surface_detail.region_patch(weights, verts, normals, tris, shades)
+            node = "reg_" + lmk["id"]
             glb_meshes.append({
-                "name": att_id, "material": kind,
-                "positions": [tuple(round(x, 6) for x in to_gltf(v - center)) for v in av],
-                "normals": [tuple(to_gltf(n).normalized()) for n in an],
-                "indices": at,
-                "color": [0.17, 0.27, 0.79, 1.0] if kind == "origin" else [0.83, 0.16, 0.16, 1.0],
+                "name": node, "material": "region",
+                "positions": [tuple(round(x, 6) for x in to_gltf(v - center)) for v in rv],
+                "normals": [tuple(to_gltf(nv).normalized()) for nv in rn],
+                "indices": rt, "colors": rc, "color": [1.0, 1.0, 1.0, 1.0],
             })
-            name = meta_info.get("name") or {"en": base.replace(" muscle", "")}
-            attachments.append({
-                "id": att_id, "kind": kind, "node": att_id, "part": pack["part_id"],
-                "source": o.name,
-                "p": [round(x, 5) for x in to_gltf(bp - center)],
-                "n": [round(x, 4) for x in to_gltf(bn).normalized()],
-                "r": round(min(max(radius * 0.6, 0.004), 0.02), 4),
-                "name": name, "def": meta_info.get("def", {}),
-            })
+            lmk["region"] = node
+        landmarks += bone_landmarks
+
+        # Muscle attachments (origins / insertions).
+        att_cfg = b.get("attachments")
+        if att_cfg:
+            kinds = att_cfg.get("kinds", {"o": "origin", "e": "insertion"})
+            info = att_cfg.get("info", {})
+            coll = bpy.data.collections.get(att_cfg["collection"])
+            objs = sorted((o for o in (coll.all_objects if coll else [])
+                           if o.type == "MESH" and o.parent is not None
+                           and o.parent.name == att_cfg["parent"]), key=lambda o: o.name)
+            for o in objs:
+                base, _, code = o.name.rpartition(".")
+                kind = kinds.get(code[:1])
+                if not base or kind is None:
+                    report.append(f"SKIP attachment {o.name} (unknown suffix)")
+                    continue
+                meta_info = info.get(base, {})
+                att_id = meta_info.get("id") or base.lower().replace(" muscle", "").replace(" ", "_")
+                att_id = f"{att_id}_{'o' if kind == 'origin' else 'i'}"
+                if att_id in used_att_ids:
+                    # Same muscle on two bones of one model (deltoid on clavicle and scapula).
+                    att_id = f"{att_id}_{b['part_id']}"
+                used_att_ids.add(att_id)
+                av, an, at, _ = evaluated_world_mesh(o, 0)
+                if not at:
+                    report.append(f"SKIP attachment {o.name} (no faces)")
+                    continue
+                c = Vector((0, 0, 0))
+                for v in av:
+                    c += v
+                c /= len(av)
+                bp, bn, _, dist = bvh_pack.find_nearest(c)
+                radius = max((v - c).length for v in av)
+                report.append(f"att {att_id}: {o.name}, {len(at)} tris, centre->bone {dist * 1000:.2f} mm,"
+                              f" radius {radius * 1000:.1f} mm")
+                glb_meshes.append({
+                    "name": att_id, "material": kind,
+                    "positions": [tuple(round(x, 6) for x in to_gltf(v - center)) for v in av],
+                    "normals": [tuple(to_gltf(n).normalized()) for n in an],
+                    "indices": at,
+                    "color": [0.17, 0.27, 0.79, 1.0] if kind == "origin" else [0.83, 0.16, 0.16, 1.0],
+                })
+                name = meta_info.get("name") or {"en": base.replace(" muscle", "")}
+                attachments.append({
+                    "id": att_id, "kind": kind, "node": att_id, "part": b["part_id"],
+                    "source": o.name,
+                    "p": [round(x, 5) for x in to_gltf(bp - center)],
+                    "n": [round(x, 4) for x in to_gltf(bn).normalized()],
+                    "r": round(min(max(radius * 0.6, 0.004), 0.02), 4),
+                    "name": name, "def": meta_info.get("def", {}),
+                })
+
+    # Layer objects: one mesh each, named by its part id, coloured by kind with light shading.
+    layer_parts = []
+    layer_tris = 0
+    for L, v, n, t, m, tendon in layer_geo:
+        kind = L.get("kind", "muscle")
+        rgb = tuple(L.get("rgb") or LAYER_RGB.get(kind, LAYER_RGB["muscle"]))
+        colors = surface_detail.bake_vertex_colors(v, n, t, m, tendon, bone_rgb=rgb, cart_rgb=TENDON_RGB,
+                                                   rays=24, max_dist=0.02)
+        glb_meshes.append({
+            "name": L["part_id"], "material": kind,
+            "positions": [tuple(round(x, 6) for x in to_gltf(p - center)) for p in v],
+            "normals": [tuple(to_gltf(nv).normalized()) for nv in n],
+            "indices": t, "colors": colors, "color": [1.0, 1.0, 1.0, 1.0],
+        })
+        layer_tris += len(t)
+        layer_parts.append({"id": L["part_id"], "name": L.get("part_name") or {"en": L["source_object"]},
+                            "kind": kind, "layer": L.get("layer") or kind, "source": L["source_object"],
+                            **({"def": L["def"]} if L.get("def") else {})})
+        report.append(f"layer {L['part_id']}: {L['source_object']} ({kind}), {len(t)} tris")
 
     write_glb(os.path.join(out_dir, "model_raw.glb"), glb_meshes)
 
     size = to_gltf(hi - lo)
     side = pack.get("side", "left")
+    if multi:
+        parts = [{"id": b["part_id"], "name": b["part_name"], "kind": "bone", "layer": "bones"} for b in bones]
+        parts += layer_parts
+    else:
+        parts = [{"id": pack["part_id"], "name": pack["part_name"]}]
     meta = {
-        "format": 1,
+        "format": 2 if multi else 1,
         "slug": pack["slug"],
         "version": pack["version"],
         "units": "m",
@@ -314,17 +391,25 @@ def main():
         },
         "bounds": {"size": [round(abs(c), 5) for c in size],
                    "radius": round((hi - lo).length / 2, 5)},
-        "parts": [{"id": pack["part_id"], "name": pack["part_name"]}],
+        "parts": parts,
         "landmarks": landmarks,
         "attachments": attachments,
         "triangles": sum(len(m["indices"]) for m in glb_meshes),
-        "vertices": len(verts),
+        "vertices": sum(len(g["verts"]) for g in geo),
     }
+    if multi:
+        groups = {}
+        for p in parts:
+            groups.setdefault(p["layer"], []).append(p["id"])
+        meta["layers"] = [{"id": k, "parts": v} for k, v in groups.items()]
     with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf-8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1)
+    bone_v = sum(len(g["verts"]) for g in geo)
+    bone_t = sum(len(g["tris"]) for g in geo)
     with open(os.path.join(out_dir, "export_report.txt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(report) + f"\nvertices {len(verts)} triangles {len(tris)}\n")
-    print("@@EXPORT_DONE", len(verts), len(tris), len(landmarks), len(attachments))
+        f.write("\n".join(report) + f"\nvertices {bone_v} triangles {bone_t}"
+                + (f"\nlayer triangles {layer_tris}" if layer_geo else "") + "\n")
+    print("@@EXPORT_DONE", bone_v, bone_t, len(landmarks), len(attachments))
 
 
 main()
