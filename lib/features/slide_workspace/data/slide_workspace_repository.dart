@@ -10,6 +10,7 @@ import '../../../core/services/cache_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../domain/entities/slide_workspace_models.dart';
 import '../domain/utils/stroke_compressor.dart';
+import '../../courses/data/course_storage.dart';
 
 abstract class SlideWorkspaceRepository {
   Future<List<WorkspaceSlide>> getSlides(String? stationId);
@@ -1587,12 +1588,24 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
   }) async {
     final user = _supabase.currentUser;
 
-    // 1. Upload audio file to Supabase storage bucket 'question-audios'
-    final audioUrl = await _supabase.uploadFile(
-      'question-audios',
-      audioFile.path,
-      folder: 'pdf_lectures/$pdfId',
-    );
+    // 1. Upload the audio. A course PDF keeps its recordings in the private
+    //    course bucket (path stored, read through a signed URL); every other
+    //    PDF keeps using the public 'question-audios' bucket as before.
+    final courseId = await _courseIdForStation(stationId);
+    final String? audioUrl;
+    if (courseId != null) {
+      audioUrl = await CourseStorage.uploadLectureAudio(
+        courseId: courseId,
+        slideId: pdfId,
+        file: audioFile,
+      );
+    } else {
+      audioUrl = await _supabase.uploadFile(
+        'question-audios',
+        audioFile.path,
+        folder: 'pdf_lectures/$pdfId',
+      );
+    }
 
     if (audioUrl == null || audioUrl.isEmpty) {
       throw Exception('Failed to upload lecture audio file to storage');
@@ -1632,6 +1645,17 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
         .copyWith(localAudioPath: audioFile.path);
   }
 
+  /// course_id of a course station, null for every clinical station.
+  Future<String?> _courseIdForStation(String stationId) async {
+    if (stationId.isEmpty) return null;
+    final row = await _supabase.client
+        .from('slide_stations')
+        .select('course_id')
+        .eq('id', stationId)
+        .maybeSingle();
+    return row?['course_id']?.toString();
+  }
+
   @override
   Future<void> deletePdfLectureRecording(String recordingId, String audioUrl) async {
     try {
@@ -1640,7 +1664,9 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
           .delete()
           .eq('id', recordingId);
 
-      if (audioUrl.isNotEmpty) {
+      if (CourseStorage.isCoursePath(audioUrl)) {
+        unawaited(CourseStorage.removePaths([audioUrl]));
+      } else if (audioUrl.isNotEmpty) {
         unawaited(_supabase.deleteStorageFile('question-audios', audioUrl).catchError((_) => false));
       }
     } catch (e) {

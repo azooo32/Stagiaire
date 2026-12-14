@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../../../core/models/question.dart';
 import '../../../../core/providers/app_provider.dart';
+import '../../../../core/widgets/formatted_explanation.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart'
     show CachedQuestionImage;
 import '../../data/exam_repository.dart';
@@ -345,9 +346,9 @@ class _ExamScreenState extends State<ExamScreen> {
             child: _navGrid(pal, afterTap: afterTap),
           ),
         ),
-        const SizedBox(height: 12),
-        _legend(pal),
         if (!review) ...[
+          const SizedBox(height: 12),
+          _legend(pal),
           const SizedBox(height: 10),
           SizedBox(
             width: double.infinity,
@@ -710,16 +711,15 @@ class _ExamScreenState extends State<ExamScreen> {
                         : Column(
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
+                              Text(
+                                  _hms((exam.durationSeconds - _remaining)
+                                      .clamp(0, exam.durationSeconds)),
+                                  style: pal.style(13,
+                                      weight: FontWeight.w800,
+                                      color: pal.text)),
+                              const SizedBox(height: 2),
                               Text(formatExamDate(exam.startedAt),
                                   style: pal.style(12, color: pal.muted)),
-                              const SizedBox(height: 2),
-                              Text(
-                                  formatExamDuration(
-                                      (exam.durationSeconds - _remaining)
-                                          .clamp(0, exam.durationSeconds)),
-                                  style: pal.style(12,
-                                      weight: FontWeight.w700,
-                                      color: pal.muted)),
                             ],
                           ),
                   ),
@@ -759,11 +759,14 @@ class _ExamScreenState extends State<ExamScreen> {
                             Text('Explanation',
                                 style: pal.style(14, weight: FontWeight.w800)),
                             const SizedBox(height: 6),
-                            Text(q.explanation,
-                                textAlign: TextAlign.left,
-                                style: pal
-                                    .style(14, weight: FontWeight.w500)
-                                    .copyWith(height: 1.6)),
+                            FormattedExplanation(
+                              q.explanation,
+                              baseFontSize: 15,
+                              textColor: pal.text,
+                              mutedColor: pal.muted,
+                              boldRanges: q.explanationBoldRanges,
+                              underlineRanges: q.explanationUnderlineRanges,
+                            ),
                           ],
                         ),
                       ),
@@ -831,28 +834,27 @@ class _ExamScreenState extends State<ExamScreen> {
     );
   }
 
+  /// 3661 -> "1h 1m 1s".
+  String _hms(int seconds) =>
+      '${seconds ~/ 3600}h ${(seconds % 3600) ~/ 60}m ${seconds % 60}s';
+
   Widget _timerChip(ExamPalette pal) {
     final urgent = _remaining <= 300;
-    return Container(
-      margin: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: BoxDecoration(
-        color:
-            urgent ? ExamPalette.wrong : Colors.white.withValues(alpha: 0.18),
-        borderRadius: BorderRadius.circular(20),
-      ),
+    final fg = urgent ? const Color(0xFFFFB4B4) : Colors.white;
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, right: 10),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Icon(Icons.timer_outlined, size: 18, color: Colors.white),
-          const SizedBox(width: 6),
+          Icon(Icons.timer_outlined, size: 18, color: fg),
+          const SizedBox(width: 5),
           Text(formatExamDuration(_remaining),
-              style: const TextStyle(
+              style: TextStyle(
                 fontFamily: 'Cairo',
                 fontWeight: FontWeight.w800,
                 fontSize: 15,
-                color: Colors.white,
-                fontFeatures: [FontFeature.tabularFigures()],
+                color: fg,
+                fontFeatures: const [FontFeature.tabularFigures()],
               )),
         ],
       ),
@@ -882,7 +884,7 @@ class _ExamScreenState extends State<ExamScreen> {
     final scaffold = Scaffold(
       backgroundColor: pal.bg,
       appBar: AppBar(
-        backgroundColor: ExamPalette.primary,
+        backgroundColor: _badgeBlue,
         foregroundColor: Colors.white,
         elevation: 0,
         title: Text(review ? 'Review  ·  ${exam.name}' : exam.name,
@@ -895,6 +897,14 @@ class _ExamScreenState extends State<ExamScreen> {
                 color: Colors.white)),
         actions: [
           if (!review) _timerChip(pal),
+          Padding(
+            padding: const EdgeInsets.only(left: 6, right: 16),
+            child: ColorFiltered(
+              colorFilter:
+                  const ColorFilter.mode(Colors.white, BlendMode.srcIn),
+              child: Image.asset('assets/app_logo.png', height: 30),
+            ),
+          ),
         ],
       ),
       body: SafeArea(

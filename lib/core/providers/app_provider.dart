@@ -12,6 +12,7 @@ import '../services/supabase_service.dart';
 import '../services/cache_service.dart';
 import '../../features/slide_workspace/data/slide_workspace_repository.dart';
 import '../../features/exams/data/exam_repository.dart';
+import '../../features/courses/data/course_file_cache.dart';
 
 class ClinicalSection {
   final String id;
@@ -1832,15 +1833,50 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     return _userRole!.trim().toLowerCase() == 'owner';
   }
 
+  /// Theory-course lecturer. Everywhere else in the app a lecturer is a
+  /// student (isAdminOrOwner stays false); only "كورساتي" opens for him.
+  bool get isLecturer {
+    if (_userRole == null) return false;
+    return _userRole!.trim().toLowerCase() == 'lecturer';
+  }
+
   Set<int> _unlockedSubjectIds = {};
   Set<int> get unlockedSubjectIds => _unlockedSubjectIds;
 
   Set<int> _unlockedClinicalSubjectIds = {};
   Set<int> get unlockedClinicalSubjectIds => _unlockedClinicalSubjectIds;
 
+  /// Bank parts opened by the student's theory-course subscriptions:
+  /// 'S|<subject>', 'T|<subject>|<title>', 'U|<subject>|<title>|<sub_title>'
+  /// (lower-case, trimmed). Supabase RLS already returns only those
+  /// questions; this set only decides what the app shows as unlocked.
+  Set<String> _courseBankKeys = {};
+  static const String _courseBankKeysCacheKey = 'course_bank_keys';
+
+  bool _hasCourseLink(String subjectName) {
+    if (_courseBankKeys.isEmpty) return false;
+    final name = subjectName.toLowerCase().trim();
+    return _courseBankKeys.any((k) {
+      final parts = k.split('|');
+      return parts.length > 1 && parts[1] == name;
+    });
+  }
+
+  /// Unlocked only through a course link (part of the bank, not all of it).
+  /// Its questions are never cached on the device: the server returns just
+  /// the linked part, and a cache would hide the rest after a full purchase.
+  bool _isCourseLinkOnly(String subjectName) {
+    if (isAdminOrOwner || !_hasCourseLink(subjectName)) return false;
+    final subject = _subjects.where(
+        (s) => s.name.toLowerCase().trim() == subjectName.toLowerCase().trim());
+    return subject.isEmpty || !_unlockedSubjectIds.contains(subject.first.id);
+  }
+
   bool isSubjectUnlocked(int id) {
     if (isAdminOrOwner) return true;
-    return _unlockedSubjectIds.contains(id);
+    if (_unlockedSubjectIds.contains(id)) return true;
+    final subject = _subjects.where((s) => s.id == id);
+    return subject.isNotEmpty && _hasCourseLink(subject.first.name);
   }
 
   bool isClinicalSubjectUnlocked(int id) {
@@ -1856,7 +1892,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           Subject(id: -1, name: '', description: '', totalQuestions: 0),
     );
     if (subject.id == -1) return true;
-    return _unlockedSubjectIds.contains(subject.id);
+    return _unlockedSubjectIds.contains(subject.id) ||
+        _hasCourseLink(subjectName);
   }
 
   bool isClinicalSubjectUnlockedByName(String subjectName) {
@@ -1874,8 +1911,26 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     if (!_supabase.isAuthenticated) {
       _unlockedSubjectIds = {};
       _unlockedClinicalSubjectIds = {};
+      _courseBankKeys = {};
       notifyListeners();
       return;
+    }
+
+    // Course bank links: their own request, so a failure here never blocks
+    // the normal subscriptions below.
+    try {
+      final keys = await _supabase.client.rpc('my_course_bank_keys');
+      _courseBankKeys =
+          (keys as List? ?? const []).map((k) => k.toString()).toSet();
+      await _cache.setCache(_courseBankKeysCacheKey, _courseBankKeys.toList(),
+          const Duration(days: 7));
+    } catch (e) {
+      debugPrint('Error fetching course bank links: $e');
+      final cached = _cache.getCache(_courseBankKeysCacheKey) ??
+          _cache.getCacheAllowExpired(_courseBankKeysCacheKey);
+      if (cached is List) {
+        _courseBankKeys = cached.map((k) => k.toString()).toSet();
+      }
     }
 
     try {
@@ -2374,8 +2429,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
 
     final cacheKey = _cache.getQuestionsKey(subjectName);
-    final cachedQs =
-        _cache.getCache(cacheKey) ?? _cache.getCacheAllowExpired(cacheKey);
+    final linkOnly = _isCourseLinkOnly(subjectName);
+    final cachedQs = linkOnly
+        ? null
+        : (_cache.getCache(cacheKey) ?? _cache.getCacheAllowExpired(cacheKey));
 
     if (cachedQs is List && cachedQs.isNotEmpty) {
       await _applyQuestionsForSubject(
@@ -2390,12 +2447,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       final rawQuestions = await _supabase
           .getQuestions(subjectName)
           .timeout(const Duration(seconds: 60));
-      await _cache.setCache(
-          cacheKey, rawQuestions, CacheService.questionsLifespan);
+      if (!linkOnly) {
+        await _cache.setCache(
+            cacheKey, rawQuestions, CacheService.questionsLifespan);
+      }
       await _applyQuestionsForSubject(subjectName, rawQuestions);
     } catch (e) {
       print('Error loading questions for $subjectName: $e');
-      final fallbackQs = _cache.getCacheAllowExpired(cacheKey);
+      final fallbackQs = linkOnly ? null : _cache.getCacheAllowExpired(cacheKey);
       if (fallbackQs is List && fallbackQs.isNotEmpty) {
         await _applyQuestionsForSubject(
             subjectName, List<Map<String, dynamic>>.from(fallbackQs));
@@ -2971,6 +3030,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _stopSessionCheckTimer();
       _isSessionInvalidated = false;
       await _supabase.signOut();
+      _courseBankKeys = {};
+      await _cache.invalidateCache(_courseBankKeysCacheKey);
+      await CourseFileCache.purgeAll();
       _favorites = [];
       _clinicalBookmarks.clear();
       _userAnswers = {};
@@ -2998,6 +3060,9 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       _stopSessionCheckTimer();
       _isSessionInvalidated = false;
       await _supabase.deleteAccount();
+      _courseBankKeys = {};
+      await _cache.invalidateCache(_courseBankKeysCacheKey);
+      await CourseFileCache.purgeAll();
       _favorites = [];
       _clinicalBookmarks.clear();
       _userAnswers = {};

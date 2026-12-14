@@ -43,6 +43,16 @@ import '../../../anatomy_3d/presentation/anatomy_3d_session.dart';
 import '../../../anatomy_3d/presentation/anatomy_3d_toolbar.dart';
 import '../../../anatomy_3d/presentation/anatomy_overlay_layer.dart';
 import '../../../anatomy_3d/presentation/pdf_widget_box.dart';
+import '../../../courses/data/course_storage.dart';
+
+/// "Practice this lecture" link, shown when the reader reaches the last page
+/// of a course PDF. [payload] is whatever the caller needs to open it.
+class PdfPracticeLink {
+  final String label;
+  final bool locked;
+  final Object? payload;
+  const PdfPracticeLink({required this.label, this.locked = false, this.payload});
+}
 
 class PdfWorkspaceScreen extends StatefulWidget {
   final String stationName;
@@ -50,12 +60,24 @@ class PdfWorkspaceScreen extends StatefulWidget {
   final WorkspaceSlide pdfSlide;
   final String localPdfPath;
 
+  /// Who may record, move and delete lecture explanations on this PDF.
+  /// null = the old rule (admin, owner, manager). A course passes true for
+  /// its lecturer, false for students.
+  final bool? canManageLectures;
+
+  /// Course PDFs only: bank links offered at the end of the lecture.
+  final List<PdfPracticeLink> practiceLinks;
+  final void Function(PdfPracticeLink link)? onPracticeLink;
+
   const PdfWorkspaceScreen({
     super.key,
     required this.stationName,
     this.stationDbId,
     required this.pdfSlide,
     required this.localPdfPath,
+    this.canManageLectures,
+    this.practiceLinks = const [],
+    this.onPracticeLink,
   });
 
   @override
@@ -64,6 +86,68 @@ class PdfWorkspaceScreen extends StatefulWidget {
 
 class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     with WidgetsBindingObserver, TickerProviderStateMixin {
+  bool _canManageLectures(AppProvider provider) =>
+      widget.canManageLectures ?? provider.isAdminOrOwner;
+
+  /// The reader is on the last page of a PDF that has practice links.
+  bool get _showPracticeCard {
+    if (widget.practiceLinks.isEmpty || _isRecordingLecture) return false;
+    final count = _pdfDocument?.pagesCount ?? 0;
+    return count > 0 && _currentPageIndex >= count - 1;
+  }
+
+  void _openPracticeLinks() {
+    final dark = Provider.of<AppProvider>(context, listen: false).isDarkTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      backgroundColor: dark ? const Color(0xFF18162B) : Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        final ink = dark ? const Color(0xFFE8EAF0) : const Color(0xFF1E293B);
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 14, 8, 10),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                  child: Text('تدرّب على هذه المحاضرة',
+                      style: TextStyle(
+                          fontFamily: 'Cairo',
+                          fontSize: 17,
+                          fontWeight: FontWeight.w800,
+                          color: ink)),
+                ),
+                for (final link in widget.practiceLinks)
+                  ListTile(
+                    leading: Icon(
+                      link.locked ? Icons.lock_outline_rounded : Icons.quiz_rounded,
+                      color: link.locked ? Colors.grey : const Color(0xFF6B4EFF),
+                    ),
+                    title: Text(link.label,
+                        style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.w700,
+                            color: ink)),
+                    trailing: const Icon(Icons.chevron_left_rounded),
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      widget.onPracticeLink?.call(link);
+                    },
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   late final SlideWorkspaceController controller;
   late final _PdfSlideRepository _pdfRepository;
   final ScrollController _scrollController = ScrollController();
@@ -2394,8 +2478,13 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
           directFile?.existsSync() == true ? directFile!.path : null;
       final localOk = rec.localAudioPath != null &&
           File(rec.localAudioPath!).existsSync();
-      final audioSourcePath =
+      var audioSourcePath =
           localOk ? rec.localAudioPath! : (cachedPath ?? rec.audioUrl);
+      // Course recordings are private: their stored path becomes a
+      // short-lived signed URL here.
+      if (CourseStorage.isCoursePath(audioSourcePath)) {
+        audioSourcePath = await CourseStorage.resolveReadUrl(audioSourcePath);
+      }
 
       if (audioSourcePath.isEmpty) return;
 
@@ -2477,7 +2566,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     final partFile = File('${targetFile.path}.part');
     final client = HttpClient();
     try {
-      final req = await client.getUrl(Uri.parse(rec.audioUrl));
+      final req = await client.getUrl(
+          Uri.parse(await CourseStorage.resolveReadUrl(rec.audioUrl)));
       final res = await req.close();
       if (res.statusCode != 200) return false;
       await res.pipe(partFile.openWrite());
@@ -2550,7 +2640,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
   Future<void> _startLectureRecording(int pageNum, double x, double y) async {
     final provider = Provider.of<AppProvider>(context, listen: false);
-    if (!provider.isAdminOrOwner) return;
+    if (!_canManageLectures(provider)) return;
     if (_isRecordingLecture) return;
 
     try {
@@ -4358,7 +4448,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                       showAddSlideButton: false,
                       showLaserTool: true,
                       isRecordingLecture: _isRecordingLecture,
-                      onRecordLecture: provider.isAdminOrOwner
+                      onRecordLecture: _canManageLectures(provider)
                           ? () {
                               if (_isRecordingLecture) {
                                 _pauseResumeLectureRecording();
@@ -4641,7 +4731,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                             _activeLectureRecording!,
                                             isDark,
                                             compact,
-                                            provider.isAdminOrOwner,
+                                            _canManageLectures(provider),
                                           ),
                                         )
                                       : (_activeSound != null
@@ -4672,6 +4762,44 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                   onPauseResume: _pauseResumeLectureRecording,
                                   onFinish: _finishAndSaveLectureRecording,
                                   onCancel: _cancelLectureRecording,
+                                ),
+                              ),
+                            ),
+                          // Course PDFs: "practice this lecture" on the last page.
+                          if (_showPracticeCard)
+                            Positioned(
+                              bottom: 72,
+                              left: 0,
+                              right: 0,
+                              child: Center(
+                                child: Material(
+                                  color: const Color(0xFF6B4EFF),
+                                  borderRadius: BorderRadius.circular(24),
+                                  elevation: 4,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(24),
+                                    onTap: _openPracticeLinks,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 18, vertical: 10),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          const Icon(Icons.quiz_rounded,
+                                              color: Colors.white, size: 20),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            'تدرّب على هذه المحاضرة (${widget.practiceLinks.length})',
+                                            style: const TextStyle(
+                                              fontFamily: 'Cairo',
+                                              fontWeight: FontWeight.w800,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -4947,7 +5075,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                     }
                   },
                   onLongPressCanvas: (localPos) {
-                    if (provider.isAdminOrOwner && !_isRecordingLecture) {
+                    if (_canManageLectures(provider) && !_isRecordingLecture) {
                       _promptStartLectureRecording(pageNum, localPos.dx, localPos.dy);
                     }
                   },
@@ -4975,7 +5103,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
               // 5. Lecture Recording Overlays & Badges
               for (final rec in _lectureRecordings.where((r) => r.pageNumber == pageNum))
-                _buildLectureRecordingOverlay(rec, pdfW, pdfH, provider.isAdminOrOwner),
+                _buildLectureRecordingOverlay(rec, pdfW, pdfH, _canManageLectures(provider)),
 
               // 6. Sound annotation overlays
               for (final sound in pageSounds)

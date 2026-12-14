@@ -1200,6 +1200,645 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
       return stat?.percent.round() ?? 0;
     });
 
+    // Wide landscape (iPad): question + options on the left, explanation on
+    // the right, each scrolling on its own.
+    final mq = MediaQuery.of(context);
+    final bool splitView = mq.size.width >= 900 && mq.size.width > mq.size.height;
+
+    final List<Widget> mainChildren = [
+                              CustomPaint(
+                                painter: _QuestionGlowPainter(
+                                  color: const Color(0xFF6B4EFF).withValues(
+                                    alpha: isDark ? 0.42 : 0.36,
+                                  ),
+                                ),
+                                child: Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 10,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? const Color(0xFF1A1828)
+                                        : const Color(0xFFFFFFFF),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: isDark
+                                          ? const Color(0xFF8B7CFF)
+                                              .withValues(alpha: 0.42)
+                                          : const Color(0xFF6B4EFF)
+                                              .withValues(alpha: 0.36),
+                                      width: 1,
+                                    ),
+                                  ),
+                                  child: Builder(builder: (context) {
+                                    // Build question text widget
+                                    final textWidget = _isHighlightMode || _isEraserMode
+                                        ? _BrushSelectableText(
+                                            // Touch/pen drag picks whole words by
+                                            // character offset, so the saved
+                                            // highlight is a position range and
+                                            // never matches the same word
+                                            // elsewhere in the text.
+                                            text: q.text,
+                                            previewEnabled: _isHighlightMode,
+                                            onCommit: (start, end) {
+                                              final selected = TextFormatRange(
+                                                  start: start,
+                                                  end: end,
+                                                  text: '');
+                                              if (_isHighlightMode) {
+                                                _saveNativeHighlightRange(
+                                                  questionId: q.id,
+                                                  text: q.text,
+                                                  highlights: highlights,
+                                                  selected: selected,
+                                                );
+                                              } else {
+                                                _eraseNativeHighlightRange(
+                                                  questionId: q.id,
+                                                  text: q.text,
+                                                  highlights: highlights,
+                                                  selected: selected,
+                                                );
+                                              }
+                                            },
+                                            builder: (previewTokens) =>
+                                                _buildRichTextWithHighlights(
+                                              q.text,
+                                              [
+                                                ...questionHighlights,
+                                                ...previewTokens,
+                                              ],
+                                              fontSize,
+                                              textColor: textColor,
+                                              textAlign: questionTextAlign,
+                                              textDirection:
+                                                  questionTextDirection,
+                                              isSelectable: false,
+                                            ),
+                                            encodeRange: _encodeTouchRange,
+                                          )
+                                        : SelectionArea(
+                                            child: _buildRichTextWithHighlights(
+                                              q.text,
+                                              questionHighlights,
+                                              fontSize,
+                                              textColor: textColor,
+                                              textAlign: questionTextAlign,
+                                              textDirection:
+                                                  questionTextDirection,
+                                            ),
+                                          );
+
+                                    if (questionImages.isEmpty) {
+                                      return textWidget;
+                                    }
+
+                                    // Filter valid images
+                                    final validQImgs = questionImages
+                                        .where((img) => _extractQuestionImageUrl(img).isNotEmpty)
+                                        .toList();
+
+                                    if (validQImgs.isEmpty) return textWidget;
+
+                                    // Check first image position (use first image's show_right)
+                                    final showRight = (validQImgs.first['show_right'] as bool?) == true;
+
+                                    Widget buildQImage(Map<String, dynamic> img) {
+                                      final url = _extractQuestionImageUrl(img);
+                                      return GestureDetector(
+                                        onTap: () => _showEnlargedImageDialog(context, url),
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(6),
+                                          child: CachedQuestionImage(
+                                            url: url,
+                                            fit: BoxFit.contain,
+                                            loading: const SizedBox(
+                                                height: 80,
+                                                child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
+                                            error: const Icon(Icons.broken_image_outlined),
+                                          ),
+                                        ),
+                                      );
+                                    }
+
+                                    if (showRight) {
+                                      // Two-column: text left, image(s) right
+                                      return IntrinsicHeight(
+                                        child: Row(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Expanded(child: textWidget),
+                                            const SizedBox(width: 10),
+                                            ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                maxWidth: MediaQuery.of(context).size.width * 0.38,
+                                                maxHeight: 260,
+                                              ),
+                                              child: Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: validQImgs
+                                                    .map((img) => Padding(
+                                                          padding: const EdgeInsets.only(bottom: 6),
+                                                          child: buildQImage(img),
+                                                        ))
+                                                    .toList(),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      );
+                                    } else {
+                                      // Below: text then image centered
+                                      return Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          textWidget,
+                                          const SizedBox(height: 10),
+                                          ...validQImgs.map((img) => Padding(
+                                                padding: const EdgeInsets.only(bottom: 6),
+                                                child: Center(
+                                                  child: ConstrainedBox(
+                                                    constraints: const BoxConstraints(maxHeight: 300),
+                                                    child: buildQImage(img),
+                                                  ),
+                                                ),
+                                              )),
+                                        ],
+                                      );
+                                    }
+                                  }),
+                                ),
+                              ),
+
+                              const SizedBox(height: 12),
+
+                              // Options List
+                              Column(
+                                children: List.generate(totalOptions, (index) {
+                                  final String optText = q.options[index];
+                                  final String letter =
+                                      String.fromCharCode(65 + index);
+                                  final int pctVal = optionPcts[index];
+
+                                  // Answer status colors
+                                  bool isCorrect = false;
+                                  bool isIncorrect = false;
+
+                                  if (isSolved) {
+                                    if (index == q.correct) {
+                                      isCorrect = true;
+                                    } else if (index == userAnswer) {
+                                      isIncorrect = true;
+                                    }
+                                  }
+
+                                  Color optionBg =
+                                      surfaceAltColor; // Default slightly darker background
+                                  Color optionBorder = borderColor;
+                                  Color optionTextColor = textColor;
+                                  Color barColor = isDark
+                                      ? AppColors.textDim
+                                      : const Color(0xFF94A3B8);
+
+                                  if (isCorrect) {
+                                    optionBg = isDark
+                                        ? const Color(0xFF123526)
+                                        : const Color(0xFFECFDF5);
+                                    optionBorder = isDark
+                                        ? const Color(0xFF5EE9A8)
+                                        : const Color(0xFF10B981);
+                                    optionTextColor = isDark
+                                        ? const Color(0xFFDCFCE7)
+                                        : const Color(0xFF047857);
+                                    barColor = isDark
+                                        ? const Color(0xFF5EE9A8)
+                                        : const Color(0xFF10B981);
+                                  } else if (isIncorrect) {
+                                    optionBg = isDark
+                                        ? const Color(0xFF3A161A)
+                                        : const Color(0xFFFEF2F2);
+                                    optionBorder = isDark
+                                        ? const Color(0xFFFF8A8A)
+                                        : const Color(0xFFEF4444);
+                                    optionTextColor = isDark
+                                        ? const Color(0xFFFFE4E6)
+                                        : const Color(0xFFB91C1C);
+                                    barColor = isDark
+                                        ? const Color(0xFFFF8A8A)
+                                        : const Color(0xFFEF4444);
+                                  } else if (isSolved) {
+                                    optionBg =
+                                        surfaceAltColor; // Keep slightly darker for solved but other options
+                                    optionBorder = borderColor;
+                                  }
+
+                                  return GestureDetector(
+                                    onTap: () =>
+                                        _onAnswerSelected(q, index, provider),
+                                    behavior: HitTestBehavior.opaque,
+                                    child: LayoutBuilder(
+                                      builder: (context, constraints) {
+                                        return Container(
+                                          margin:
+                                              const EdgeInsets.only(bottom: 12),
+                                          decoration: BoxDecoration(
+                                            color: optionBg,
+                                            border: Border.all(
+                                              color: optionBorder,
+                                              width: isCorrect ? 2.0 : 1.0,
+                                            ),
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            boxShadow: isCorrect
+                                                ? [
+                                                    BoxShadow(
+                                                      color: const Color(
+                                                              0xFF10B981)
+                                                          .withValues(
+                                                              alpha: 0.06),
+                                                      blurRadius: 4,
+                                                      offset:
+                                                          const Offset(0, 2),
+                                                    )
+                                                  ]
+                                                : null,
+                                          ),
+                                          clipBehavior: Clip.antiAlias,
+                                          child: Stack(
+                                            children: [
+                                              // Full-width background progress overlay (behind text)
+                                              if (isSolved)
+                                                Positioned(
+                                                  left: 0,
+                                                  top: 0,
+                                                  bottom: 0,
+                                                  width: constraints.maxWidth *
+                                                      (pctVal / 100.0),
+                                                  child: Container(
+                                                    color: barColor.withValues(
+                                                        alpha: 0.018),
+                                                  ),
+                                                ),
+
+                                              // Content Row (LTR)
+                                              Directionality(
+                                                textDirection:
+                                                    TextDirection.ltr,
+                                                child: Padding(
+                                                  padding: const EdgeInsets
+                                                      .symmetric(
+                                                      horizontal: 16.0,
+                                                      vertical: 12.0),
+                                                  child: Row(
+                                                    crossAxisAlignment:
+                                                        CrossAxisAlignment
+                                                            .center, // Center vertically
+                                                    children: [
+                                                      // Left side: Letter + Option Text
+                                                      Expanded(
+                                                        child: Row(
+                                                          crossAxisAlignment:
+                                                              CrossAxisAlignment
+                                                                  .center, // Center vertically
+                                                          children: [
+                                                            // Circular Container for Option Letter
+                                                            Container(
+                                                              width: 26,
+                                                              height: 26,
+                                                              decoration:
+                                                                  BoxDecoration(
+                                                                color: isCorrect
+                                                                    ? const Color(
+                                                                        0xFF10B981)
+                                                                    : (isIncorrect
+                                                                        ? const Color(
+                                                                            0xFFEF4444)
+                                                                        : (isSolved
+                                                                            ? const Color(0xFF94A3B8) // Muted slate grey
+                                                                            : const Color(0xFF4F46E5))), // Purple/Indigo
+                                                                shape: BoxShape
+                                                                    .circle,
+                                                              ),
+                                                              alignment:
+                                                                  Alignment
+                                                                      .center,
+                                                              child: Text(
+                                                                letter,
+                                                                style:
+                                                                    const TextStyle(
+                                                                  color: Colors
+                                                                      .white, // White letter text
+                                                                  fontWeight:
+                                                                      FontWeight
+                                                                          .bold,
+                                                                  fontSize: 12,
+                                                                  fontFamily:
+                                                                      'Inter',
+                                                                ),
+                                                              ),
+                                                            ),
+                                                            const SizedBox(
+                                                                width: 12),
+                                                            Expanded(
+                                                              child:
+                                                                  _buildRichTextWithHighlights(
+                                                                optText,
+                                                                <String>[
+                                                                  ...provider
+                                                                      .getQuestionHighlights(
+                                                                    q.id,
+                                                                    elementType:
+                                                                        'option',
+                                                                    optionIndex:
+                                                                        index,
+                                                                  ),
+                                                                  for (final highlight
+                                                                      in revealedAudioHighlights)
+                                                                    if (highlight.elementType ==
+                                                                            'option' &&
+                                                                        highlight.optionIndex ==
+                                                                            index)
+                                                                      _audioHighlightRangeToken(
+                                                                        highlight,
+                                                                        optText,
+                                                                      ),
+                                                                ],
+                                                                fontSize - 1,
+                                                                textColor:
+                                                                    optionTextColor,
+                                                                isSelectable:
+                                                                    false,
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                      // Right side: Percentage + Icon
+                                                      if (isSolved) ...[
+                                                        const SizedBox(
+                                                            width: 12),
+                                                        Text(
+                                                          '$pctVal%',
+                                                          style: TextStyle(
+                                                            color: barColor
+                                                                .withValues(
+                                                                    alpha:
+                                                                        0.32),
+                                                            fontWeight:
+                                                                FontWeight.w700,
+                                                            fontSize: 10,
+                                                            fontFamily: 'Inter',
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        );
+                                      },
+                                    ),
+                                  );
+                                }),
+                              ),
+
+    ];
+
+    List<Widget> explanationWidgets() => [
+                                const SizedBox(height: 12),
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 10),
+                                  decoration: BoxDecoration(
+                                    color: isDark
+                                        ? AppColors.surface2
+                                        : const Color(0xFFECFDF5)
+                                            .withValues(alpha: 0.3),
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(
+                                        color: isDark
+                                            ? AppColors.borderBright
+                                            : const Color(0xFF10B981)
+                                                .withValues(alpha: 0.2)),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if (_audioUrlForQuestion(q)
+                                          .isNotEmpty) ...[
+                                        AudioExplanationPlayer(
+                                          audioUrl: _audioUrlForQuestion(q),
+                                          questionId: q.id,
+                                          initialDurationSeconds:
+                                              q.audioDurationSeconds,
+                                          onDurationDiscovered: (seconds) =>
+                                              provider.updateQuestion(q.id, {
+                                            'audio_duration_seconds': seconds
+                                          }),
+                                          onPositionChanged: (position) =>
+                                              _updateAudioHighlight(
+                                                  q, position),
+                                        ),
+                                        const SizedBox(height: 8),
+                                        Divider(
+                                          height: 1,
+                                          thickness: 1,
+                                          color: isDark
+                                              ? AppColors.borderBright
+                                              : const Color(
+                                                  0xFFD1FAE5), // Soft green separator line
+                                        ),
+                                        const SizedBox(height: 12),
+                                      ],
+
+                                      if (provider.isAdminOrOwner)
+                                        _buildExplanationAdminTools(
+                                            q, provider, isDark),
+
+                                      // LTR Explanation text
+                                      _buildFormattedExplanation(
+                                        q.explanation.isNotEmpty
+                                            ? q.explanation
+                                            : 'لا يوجد شرح متوفر.',
+                                        fontSize,
+                                        textColor: textColor,
+                                        mutedColor: mutedColor,
+                                        boldRanges: q.explanationBoldRanges,
+                                        underlineRanges:
+                                            q.explanationUnderlineRanges,
+                                      ),
+                                      if (explanationImages.any((img) =>
+                                          _extractQuestionImageUrl(img)
+                                              .isNotEmpty)) ...[
+                                        const SizedBox(height: 16),
+                                        LayoutBuilder(
+                                          builder: (context, constraints) {
+                                            final visibleImages = explanationImages
+                                                .where((img) =>
+                                                    _extractQuestionImageUrl(
+                                                            img)
+                                                        .isNotEmpty)
+                                                .toList();
+
+                                            return Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                ...visibleImages.map((img) {
+                                                  final url =
+                                                      _extractQuestionImageUrl(
+                                                          img);
+                                                  return Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            bottom: 12.0),
+                                                    child: GestureDetector(
+                                                      onTap: () =>
+                                                          _showEnlargedImageDialog(
+                                                              context, url),
+                                                      child: Container(
+                                                        width: double.infinity,
+                                                        constraints:
+                                                            BoxConstraints(
+                                                          maxHeight:
+                                                              MediaQuery.of(
+                                                                          context)
+                                                                      .size
+                                                                      .height *
+                                                                  0.65,
+                                                        ),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          color: isDark
+                                                              ? AppColors
+                                                                  .surface2
+                                                              : const Color(
+                                                                  0xFFF8FAFC),
+                                                          borderRadius:
+                                                              BorderRadius
+                                                                  .circular(12),
+                                                          border: Border.all(
+                                                              color:
+                                                                  borderColor),
+                                                          boxShadow: [
+                                                            BoxShadow(
+                                                              color: Colors
+                                                                  .black
+                                                                  .withValues(
+                                                                      alpha: isDark
+                                                                          ? 0.2
+                                                                          : 0.04),
+                                                              blurRadius: 6,
+                                                              offset:
+                                                                  const Offset(
+                                                                      0, 2),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                        clipBehavior:
+                                                            Clip.antiAlias,
+                                                        child:
+                                                            CachedQuestionImage(
+                                                          url: url,
+                                                          fit: BoxFit.contain,
+                                                          loading:
+                                                              const SizedBox(
+                                                            height: 180,
+                                                            child: Center(
+                                                              child:
+                                                                  CircularProgressIndicator(
+                                                                      strokeWidth:
+                                                                          2),
+                                                            ),
+                                                          ),
+                                                          error: Icon(
+                                                            Icons
+                                                                .broken_image_outlined,
+                                                            color: mutedColor,
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  );
+                                                }),
+                                                Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment.center,
+                                                  children: [
+                                                    Icon(Icons.touch_app,
+                                                        size: 14,
+                                                        color: mutedColor),
+                                                    const SizedBox(width: 4),
+                                                    Text(
+                                                      'اضغط لتكبير الصورة وتنزيلها',
+                                                      style: TextStyle(
+                                                        color: mutedColor,
+                                                        fontSize: 12,
+                                                        fontFamily: 'Cairo',
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ],
+                                            );
+                                          },
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+    ];
+
+    final Widget splitBody = Row(
+      textDirection: TextDirection.ltr,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 9,
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: mainChildren,
+            ),
+          ),
+        ),
+        Container(width: 1, color: borderColor),
+        Expanded(
+          flex: 11,
+          child: SingleChildScrollView(
+            physics: const BouncingScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
+            child: isSolved
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: explanationWidgets(),
+                  )
+                : Padding(
+                    padding: const EdgeInsets.only(top: 40),
+                    child: Center(
+                      child: Text(
+                        'الشرح يظهر بعد الإجابة',
+                        style: TextStyle(
+                            fontFamily: 'Cairo',
+                            fontSize: 14,
+                            color: mutedColor),
+                      ),
+                    ),
+                  ),
+          ),
+        ),
+      ],
+    );
+
     return Scaffold(
       backgroundColor: isDark ? AppColors.indigo : const Color(0xFF5B3EEF),
       body: SafeArea(
@@ -1681,7 +2320,7 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                                 : Colors.blue.withValues(alpha: 0.3),
                       ),
                     ),
-                    child: SingleChildScrollView(
+                    child: splitView ? splitBody : SingleChildScrollView(
                       physics: const BouncingScrollPhysics(),
                       padding: const EdgeInsets.only(
                           left: 12, right: 12, top: 10, bottom: 20),
@@ -1692,594 +2331,8 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              CustomPaint(
-                                painter: _QuestionGlowPainter(
-                                  color: const Color(0xFF6B4EFF).withValues(
-                                    alpha: isDark ? 0.42 : 0.36,
-                                  ),
-                                ),
-                                child: Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 10,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: isDark
-                                        ? const Color(0xFF1A1828)
-                                        : const Color(0xFFFFFFFF),
-                                    borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color: isDark
-                                          ? const Color(0xFF8B7CFF)
-                                              .withValues(alpha: 0.42)
-                                          : const Color(0xFF6B4EFF)
-                                              .withValues(alpha: 0.36),
-                                      width: 1,
-                                    ),
-                                  ),
-                                  child: Builder(builder: (context) {
-                                    // Build question text widget
-                                    final textWidget = _isHighlightMode || _isEraserMode
-                                        ? _BrushSelectableText(
-                                            // Touch/pen drag picks whole words by
-                                            // character offset, so the saved
-                                            // highlight is a position range and
-                                            // never matches the same word
-                                            // elsewhere in the text.
-                                            text: q.text,
-                                            previewEnabled: _isHighlightMode,
-                                            onCommit: (start, end) {
-                                              final selected = TextFormatRange(
-                                                  start: start,
-                                                  end: end,
-                                                  text: '');
-                                              if (_isHighlightMode) {
-                                                _saveNativeHighlightRange(
-                                                  questionId: q.id,
-                                                  text: q.text,
-                                                  highlights: highlights,
-                                                  selected: selected,
-                                                );
-                                              } else {
-                                                _eraseNativeHighlightRange(
-                                                  questionId: q.id,
-                                                  text: q.text,
-                                                  highlights: highlights,
-                                                  selected: selected,
-                                                );
-                                              }
-                                            },
-                                            builder: (previewTokens) =>
-                                                _buildRichTextWithHighlights(
-                                              q.text,
-                                              [
-                                                ...questionHighlights,
-                                                ...previewTokens,
-                                              ],
-                                              fontSize,
-                                              textColor: textColor,
-                                              textAlign: questionTextAlign,
-                                              textDirection:
-                                                  questionTextDirection,
-                                              isSelectable: false,
-                                            ),
-                                            encodeRange: _encodeTouchRange,
-                                          )
-                                        : SelectionArea(
-                                            child: _buildRichTextWithHighlights(
-                                              q.text,
-                                              questionHighlights,
-                                              fontSize,
-                                              textColor: textColor,
-                                              textAlign: questionTextAlign,
-                                              textDirection:
-                                                  questionTextDirection,
-                                            ),
-                                          );
-
-                                    if (questionImages.isEmpty) {
-                                      return textWidget;
-                                    }
-
-                                    // Filter valid images
-                                    final validQImgs = questionImages
-                                        .where((img) => _extractQuestionImageUrl(img).isNotEmpty)
-                                        .toList();
-
-                                    if (validQImgs.isEmpty) return textWidget;
-
-                                    // Check first image position (use first image's show_right)
-                                    final showRight = (validQImgs.first['show_right'] as bool?) == true;
-
-                                    Widget buildQImage(Map<String, dynamic> img) {
-                                      final url = _extractQuestionImageUrl(img);
-                                      return GestureDetector(
-                                        onTap: () => _showEnlargedImageDialog(context, url),
-                                        child: ClipRRect(
-                                          borderRadius: BorderRadius.circular(6),
-                                          child: CachedQuestionImage(
-                                            url: url,
-                                            fit: BoxFit.contain,
-                                            loading: const SizedBox(
-                                                height: 80,
-                                                child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
-                                            error: const Icon(Icons.broken_image_outlined),
-                                          ),
-                                        ),
-                                      );
-                                    }
-
-                                    if (showRight) {
-                                      // Two-column: text left, image(s) right
-                                      return IntrinsicHeight(
-                                        child: Row(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Expanded(child: textWidget),
-                                            const SizedBox(width: 10),
-                                            ConstrainedBox(
-                                              constraints: BoxConstraints(
-                                                maxWidth: MediaQuery.of(context).size.width * 0.38,
-                                                maxHeight: 260,
-                                              ),
-                                              child: Column(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: validQImgs
-                                                    .map((img) => Padding(
-                                                          padding: const EdgeInsets.only(bottom: 6),
-                                                          child: buildQImage(img),
-                                                        ))
-                                                    .toList(),
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      );
-                                    } else {
-                                      // Below: text then image centered
-                                      return Column(
-                                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                                        children: [
-                                          textWidget,
-                                          const SizedBox(height: 10),
-                                          ...validQImgs.map((img) => Padding(
-                                                padding: const EdgeInsets.only(bottom: 6),
-                                                child: Center(
-                                                  child: ConstrainedBox(
-                                                    constraints: const BoxConstraints(maxHeight: 300),
-                                                    child: buildQImage(img),
-                                                  ),
-                                                ),
-                                              )),
-                                        ],
-                                      );
-                                    }
-                                  }),
-                                ),
-                              ),
-
-                              const SizedBox(height: 12),
-
-                              // Options List
-                              Column(
-                                children: List.generate(totalOptions, (index) {
-                                  final String optText = q.options[index];
-                                  final String letter =
-                                      String.fromCharCode(65 + index);
-                                  final int pctVal = optionPcts[index];
-
-                                  // Answer status colors
-                                  bool isCorrect = false;
-                                  bool isIncorrect = false;
-
-                                  if (isSolved) {
-                                    if (index == q.correct) {
-                                      isCorrect = true;
-                                    } else if (index == userAnswer) {
-                                      isIncorrect = true;
-                                    }
-                                  }
-
-                                  Color optionBg =
-                                      surfaceAltColor; // Default slightly darker background
-                                  Color optionBorder = borderColor;
-                                  Color optionTextColor = textColor;
-                                  Color barColor = isDark
-                                      ? AppColors.textDim
-                                      : const Color(0xFF94A3B8);
-
-                                  if (isCorrect) {
-                                    optionBg = isDark
-                                        ? const Color(0xFF123526)
-                                        : const Color(0xFFECFDF5);
-                                    optionBorder = isDark
-                                        ? const Color(0xFF5EE9A8)
-                                        : const Color(0xFF10B981);
-                                    optionTextColor = isDark
-                                        ? const Color(0xFFDCFCE7)
-                                        : const Color(0xFF047857);
-                                    barColor = isDark
-                                        ? const Color(0xFF5EE9A8)
-                                        : const Color(0xFF10B981);
-                                  } else if (isIncorrect) {
-                                    optionBg = isDark
-                                        ? const Color(0xFF3A161A)
-                                        : const Color(0xFFFEF2F2);
-                                    optionBorder = isDark
-                                        ? const Color(0xFFFF8A8A)
-                                        : const Color(0xFFEF4444);
-                                    optionTextColor = isDark
-                                        ? const Color(0xFFFFE4E6)
-                                        : const Color(0xFFB91C1C);
-                                    barColor = isDark
-                                        ? const Color(0xFFFF8A8A)
-                                        : const Color(0xFFEF4444);
-                                  } else if (isSolved) {
-                                    optionBg =
-                                        surfaceAltColor; // Keep slightly darker for solved but other options
-                                    optionBorder = borderColor;
-                                  }
-
-                                  return GestureDetector(
-                                    onTap: () =>
-                                        _onAnswerSelected(q, index, provider),
-                                    behavior: HitTestBehavior.opaque,
-                                    child: LayoutBuilder(
-                                      builder: (context, constraints) {
-                                        return Container(
-                                          margin:
-                                              const EdgeInsets.only(bottom: 12),
-                                          decoration: BoxDecoration(
-                                            color: optionBg,
-                                            border: Border.all(
-                                              color: optionBorder,
-                                              width: isCorrect ? 2.0 : 1.0,
-                                            ),
-                                            borderRadius:
-                                                BorderRadius.circular(12),
-                                            boxShadow: isCorrect
-                                                ? [
-                                                    BoxShadow(
-                                                      color: const Color(
-                                                              0xFF10B981)
-                                                          .withValues(
-                                                              alpha: 0.06),
-                                                      blurRadius: 4,
-                                                      offset:
-                                                          const Offset(0, 2),
-                                                    )
-                                                  ]
-                                                : null,
-                                          ),
-                                          clipBehavior: Clip.antiAlias,
-                                          child: Stack(
-                                            children: [
-                                              // Full-width background progress overlay (behind text)
-                                              if (isSolved)
-                                                Positioned(
-                                                  left: 0,
-                                                  top: 0,
-                                                  bottom: 0,
-                                                  width: constraints.maxWidth *
-                                                      (pctVal / 100.0),
-                                                  child: Container(
-                                                    color: barColor.withValues(
-                                                        alpha: 0.018),
-                                                  ),
-                                                ),
-
-                                              // Content Row (LTR)
-                                              Directionality(
-                                                textDirection:
-                                                    TextDirection.ltr,
-                                                child: Padding(
-                                                  padding: const EdgeInsets
-                                                      .symmetric(
-                                                      horizontal: 16.0,
-                                                      vertical: 12.0),
-                                                  child: Row(
-                                                    crossAxisAlignment:
-                                                        CrossAxisAlignment
-                                                            .center, // Center vertically
-                                                    children: [
-                                                      // Left side: Letter + Option Text
-                                                      Expanded(
-                                                        child: Row(
-                                                          crossAxisAlignment:
-                                                              CrossAxisAlignment
-                                                                  .center, // Center vertically
-                                                          children: [
-                                                            // Circular Container for Option Letter
-                                                            Container(
-                                                              width: 26,
-                                                              height: 26,
-                                                              decoration:
-                                                                  BoxDecoration(
-                                                                color: isCorrect
-                                                                    ? const Color(
-                                                                        0xFF10B981)
-                                                                    : (isIncorrect
-                                                                        ? const Color(
-                                                                            0xFFEF4444)
-                                                                        : (isSolved
-                                                                            ? const Color(0xFF94A3B8) // Muted slate grey
-                                                                            : const Color(0xFF4F46E5))), // Purple/Indigo
-                                                                shape: BoxShape
-                                                                    .circle,
-                                                              ),
-                                                              alignment:
-                                                                  Alignment
-                                                                      .center,
-                                                              child: Text(
-                                                                letter,
-                                                                style:
-                                                                    const TextStyle(
-                                                                  color: Colors
-                                                                      .white, // White letter text
-                                                                  fontWeight:
-                                                                      FontWeight
-                                                                          .bold,
-                                                                  fontSize: 12,
-                                                                  fontFamily:
-                                                                      'Inter',
-                                                                ),
-                                                              ),
-                                                            ),
-                                                            const SizedBox(
-                                                                width: 12),
-                                                            Expanded(
-                                                              child:
-                                                                  _buildRichTextWithHighlights(
-                                                                optText,
-                                                                <String>[
-                                                                  ...provider
-                                                                      .getQuestionHighlights(
-                                                                    q.id,
-                                                                    elementType:
-                                                                        'option',
-                                                                    optionIndex:
-                                                                        index,
-                                                                  ),
-                                                                  for (final highlight
-                                                                      in revealedAudioHighlights)
-                                                                    if (highlight.elementType ==
-                                                                            'option' &&
-                                                                        highlight.optionIndex ==
-                                                                            index)
-                                                                      _audioHighlightRangeToken(
-                                                                        highlight,
-                                                                        optText,
-                                                                      ),
-                                                                ],
-                                                                fontSize - 1,
-                                                                textColor:
-                                                                    optionTextColor,
-                                                                isSelectable:
-                                                                    false,
-                                                              ),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                      // Right side: Percentage + Icon
-                                                      if (isSolved) ...[
-                                                        const SizedBox(
-                                                            width: 12),
-                                                        Text(
-                                                          '$pctVal%',
-                                                          style: TextStyle(
-                                                            color: barColor
-                                                                .withValues(
-                                                                    alpha:
-                                                                        0.32),
-                                                            fontWeight:
-                                                                FontWeight.w700,
-                                                            fontSize: 10,
-                                                            fontFamily: 'Inter',
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            ],
-                                          ),
-                                        );
-                                      },
-                                    ),
-                                  );
-                                }),
-                              ),
-
-                              // Explanation Section
-                              if (isSolved) ...[
-                                const SizedBox(height: 12),
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 12, vertical: 10),
-                                  decoration: BoxDecoration(
-                                    color: isDark
-                                        ? AppColors.surface2
-                                        : const Color(0xFFECFDF5)
-                                            .withValues(alpha: 0.3),
-                                    borderRadius: BorderRadius.circular(16),
-                                    border: Border.all(
-                                        color: isDark
-                                            ? AppColors.borderBright
-                                            : const Color(0xFF10B981)
-                                                .withValues(alpha: 0.2)),
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      if (_audioUrlForQuestion(q)
-                                          .isNotEmpty) ...[
-                                        AudioExplanationPlayer(
-                                          audioUrl: _audioUrlForQuestion(q),
-                                          questionId: q.id,
-                                          initialDurationSeconds:
-                                              q.audioDurationSeconds,
-                                          onDurationDiscovered: (seconds) =>
-                                              provider.updateQuestion(q.id, {
-                                            'audio_duration_seconds': seconds
-                                          }),
-                                          onPositionChanged: (position) =>
-                                              _updateAudioHighlight(
-                                                  q, position),
-                                        ),
-                                        const SizedBox(height: 8),
-                                        Divider(
-                                          height: 1,
-                                          thickness: 1,
-                                          color: isDark
-                                              ? AppColors.borderBright
-                                              : const Color(
-                                                  0xFFD1FAE5), // Soft green separator line
-                                        ),
-                                        const SizedBox(height: 12),
-                                      ],
-
-                                      if (provider.isAdminOrOwner)
-                                        _buildExplanationAdminTools(
-                                            q, provider, isDark),
-
-                                      // LTR Explanation text
-                                      _buildFormattedExplanation(
-                                        q.explanation.isNotEmpty
-                                            ? q.explanation
-                                            : 'لا يوجد شرح متوفر.',
-                                        fontSize,
-                                        textColor: textColor,
-                                        mutedColor: mutedColor,
-                                        boldRanges: q.explanationBoldRanges,
-                                        underlineRanges:
-                                            q.explanationUnderlineRanges,
-                                      ),
-                                      if (explanationImages.any((img) =>
-                                          _extractQuestionImageUrl(img)
-                                              .isNotEmpty)) ...[
-                                        const SizedBox(height: 16),
-                                        LayoutBuilder(
-                                          builder: (context, constraints) {
-                                            final visibleImages = explanationImages
-                                                .where((img) =>
-                                                    _extractQuestionImageUrl(
-                                                            img)
-                                                        .isNotEmpty)
-                                                .toList();
-
-                                            return Column(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                ...visibleImages.map((img) {
-                                                  final url =
-                                                      _extractQuestionImageUrl(
-                                                          img);
-                                                  return Padding(
-                                                    padding:
-                                                        const EdgeInsets.only(
-                                                            bottom: 12.0),
-                                                    child: GestureDetector(
-                                                      onTap: () =>
-                                                          _showEnlargedImageDialog(
-                                                              context, url),
-                                                      child: Container(
-                                                        width: double.infinity,
-                                                        constraints:
-                                                            BoxConstraints(
-                                                          maxHeight:
-                                                              MediaQuery.of(
-                                                                          context)
-                                                                      .size
-                                                                      .height *
-                                                                  0.65,
-                                                        ),
-                                                        decoration:
-                                                            BoxDecoration(
-                                                          color: isDark
-                                                              ? AppColors
-                                                                  .surface2
-                                                              : const Color(
-                                                                  0xFFF8FAFC),
-                                                          borderRadius:
-                                                              BorderRadius
-                                                                  .circular(12),
-                                                          border: Border.all(
-                                                              color:
-                                                                  borderColor),
-                                                          boxShadow: [
-                                                            BoxShadow(
-                                                              color: Colors
-                                                                  .black
-                                                                  .withValues(
-                                                                      alpha: isDark
-                                                                          ? 0.2
-                                                                          : 0.04),
-                                                              blurRadius: 6,
-                                                              offset:
-                                                                  const Offset(
-                                                                      0, 2),
-                                                            ),
-                                                          ],
-                                                        ),
-                                                        clipBehavior:
-                                                            Clip.antiAlias,
-                                                        child:
-                                                            CachedQuestionImage(
-                                                          url: url,
-                                                          fit: BoxFit.contain,
-                                                          loading:
-                                                              const SizedBox(
-                                                            height: 180,
-                                                            child: Center(
-                                                              child:
-                                                                  CircularProgressIndicator(
-                                                                      strokeWidth:
-                                                                          2),
-                                                            ),
-                                                          ),
-                                                          error: Icon(
-                                                            Icons
-                                                                .broken_image_outlined,
-                                                            color: mutedColor,
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  );
-                                                }),
-                                                Row(
-                                                  mainAxisAlignment:
-                                                      MainAxisAlignment.center,
-                                                  children: [
-                                                    Icon(Icons.touch_app,
-                                                        size: 14,
-                                                        color: mutedColor),
-                                                    const SizedBox(width: 4),
-                                                    Text(
-                                                      'اضغط لتكبير الصورة وتنزيلها',
-                                                      style: TextStyle(
-                                                        color: mutedColor,
-                                                        fontSize: 12,
-                                                        fontFamily: 'Cairo',
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              ],
-                                            );
-                                          },
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ],
+                              ...mainChildren,
+                              if (!splitView && isSolved) ...explanationWidgets(),
                               const SizedBox(height: 16),
                             ],
                           ),

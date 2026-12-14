@@ -1,7 +1,7 @@
 name: flutter_app
 description: Stagiaire Quiz Bank Flutter Application
 publish_to: 'none'
-version: 1.0.6+83
+version: 1.0.6+84
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
