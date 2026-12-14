@@ -1,3 +1,4 @@
+import '../../../../core/services/security_service.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -1579,6 +1580,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         await Future.delayed(const Duration(milliseconds: 400));
         if (!mounted) return;
         await ScreenProtector.preventScreenshotOn();
+        SecurityService.secureActive.value = true;
       }
     } catch (e) {
       debugPrint('Error enabling screenshot protection: $e');
@@ -1590,6 +1592,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     try {
       if (Platform.isAndroid || Platform.isIOS) {
         await ScreenProtector.preventScreenshotOff();
+        SecurityService.secureActive.value = false;
       }
     } catch (e) {
       debugPrint('Error disabling screenshot protection: $e');

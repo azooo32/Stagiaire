@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+
+import 'package:path_provider/path_provider.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../../../core/services/cache_service.dart';
 import '../../../core/services/supabase_service.dart';
@@ -102,6 +106,37 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
     _stationQueues[key] = next.then((_) {}, onError: (_) {});
     return next;
   }
+
+  // Serializes network writes that target the same row (one slide's notes, or
+  // one PDF's annotations). Without it the background sync could land after a
+  // newer save coming from an open file and leave the server on the old copy.
+  static final Map<String, Future<void>> _rowWriteChains = {};
+
+  static Future<T> _runRowExclusive<T>(
+      String rowKey, Future<T> Function() action) {
+    final prev = _rowWriteChains[rowKey] ?? Future<void>.value();
+    final next = prev.then((_) => action());
+    final tail = next.then<void>((_) {}, onError: (_) {});
+    _rowWriteChains[rowKey] = tail;
+    tail.whenComplete(() {
+      if (identical(_rowWriteChains[rowKey], tail)) {
+        _rowWriteChains.remove(rowKey);
+      }
+    });
+    return next;
+  }
+
+  // A write waiting in a row chain must never wait forever on a dead
+  // connection: after this delay it fails and goes to the pending queue.
+  static const Duration _rowWriteTimeout = Duration(seconds: 30);
+  static const Duration _pdfRowWriteTimeout = Duration(seconds: 60);
+
+  // The server refused the row for good: an id that is not a uuid (22P02), or
+  // the slide / PDF / station it points to was deleted (23503). Retrying such
+  // a write can never succeed, so it must not stay in a pending queue.
+  static bool _isPermanentWriteError(Object error) =>
+      error is PostgrestException &&
+      (error.code == '22P02' || error.code == '23503');
 
   @override
   Future<List<WorkspaceSlide>> getSlides(String? stationId) async {
@@ -1248,31 +1283,192 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
     final user = _supabase.currentUser;
     if (user == null) return;
 
+    await _runRowExclusive('pdf:$pdfId', () async {
+      try {
+        final existing = await _supabase.client
+            .from('user_pdf_workspaces')
+            .select('annotations')
+            .eq('user_id', user.id)
+            .eq('pdf_id', pdfId)
+            .maybeSingle()
+            .timeout(_rowWriteTimeout);
+
+        final currentAnnotations = Map<String, dynamic>.from(
+          (existing != null ? existing['annotations'] : null) as Map? ?? {},
+        );
+
+        currentAnnotations[pageNumber.toString()] = {
+          'objects': strokes.map((obj) => obj.toJson()).toList(),
+        };
+
+        await _supabase.client.from('user_pdf_workspaces').upsert({
+          'user_id': user.id,
+          'pdf_id': pdfId,
+          'station_id': stationId,
+          'annotations': currentAnnotations,
+          'updated_at': DateTime.now().toIso8601String(),
+        }, onConflict: 'user_id,pdf_id').timeout(_pdfRowWriteTimeout);
+        await _clearPendingPdfPages(pdfId, [pageNumber]);
+      } catch (e) {
+        print('Error saving PDF annotations: $e');
+        // Offline or failed: remember the page so syncAllPendingPdfAnnotations
+        // uploads it later without the student having to edit the page again.
+        if (!_isPermanentWriteError(e)) {
+          await _markPdfPagePending(pdfId, stationId, pageNumber, user.id);
+        }
+      }
+    });
+  }
+
+  // ── Pending PDF pages ──
+  // Only the page numbers are queued. The strokes themselves stay in the file
+  // pdf_workspace_screen.dart already writes after every edit:
+  //   <temp>/pdf_pages_cache/<pdfId>/saved_annotations.json
+  static const String _pendingPdfPagesKey = 'pending_pdf_annotation_pages_v1';
+  static bool _isSyncingPdfPages = false;
+
+  Map<String, dynamic> _pendingPdfPages() {
+    final raw = _cache.getCacheAllowExpired(_pendingPdfPagesKey);
+    return raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+  }
+
+  Set<int> _pendingPagesOf(dynamic entry) {
+    if (entry is! Map || entry['pages'] is! List) return <int>{};
+    return (entry['pages'] as List)
+        .map((page) => int.tryParse(page.toString()))
+        .whereType<int>()
+        .toSet();
+  }
+
+  Future<void> _markPdfPagePending(
+      String pdfId, String stationId, int pageNumber, String userId) {
+    final pending = _pendingPdfPages();
+    final pages = _pendingPagesOf(pending[pdfId])..add(pageNumber);
+    pending[pdfId] = {
+      'station_id': stationId,
+      'user_id': userId,
+      'pages': pages.toList(),
+    };
+    return _cache.setCache(
+        _pendingPdfPagesKey, pending, const Duration(days: 36500));
+  }
+
+  /// Removes [pages] from the queue of [pdfId]; `null` removes the whole PDF.
+  Future<void> _clearPendingPdfPages(String pdfId, Iterable<int>? pages) async {
+    final pending = _pendingPdfPages();
+    final entry = pending[pdfId];
+    if (entry is! Map) return;
+    final remaining = pages == null
+        ? <int>{}
+        : (_pendingPagesOf(entry)..removeAll(pages));
+    if (remaining.isEmpty) {
+      pending.remove(pdfId);
+    } else {
+      pending[pdfId] = {...entry, 'pages': remaining.toList()};
+    }
+    await _cache.setCache(
+        _pendingPdfPagesKey, pending, const Duration(days: 36500));
+  }
+
+  /// Uploads every PDF page that was annotated while offline, for all PDFs,
+  /// without opening them. Safe to call often: it returns at once when the
+  /// queue is empty and stops after two failures in a row (still offline).
+  Future<void> syncAllPendingPdfAnnotations() async {
+    final user = _supabase.currentUser;
+    if (user == null || _isSyncingPdfPages) return;
+    final pdfIds = _pendingPdfPages().keys.toList();
+    if (pdfIds.isEmpty) return;
+
+    _isSyncingPdfPages = true;
+    try {
+      final tempDir = await getTemporaryDirectory();
+      var failures = 0;
+      for (final pdfId in pdfIds) {
+        final ok = await _runRowExclusive('pdf:$pdfId',
+            () => _uploadPendingPdfPages(pdfId, user.id, tempDir.path));
+        if (ok) {
+          failures = 0;
+        } else if (++failures >= 2) {
+          return;
+        }
+      }
+    } catch (e) {
+      print('Pending PDF annotations sync paused: $e');
+    } finally {
+      _isSyncingPdfPages = false;
+    }
+  }
+
+  /// Returns false only when the upload itself failed (so the caller can stop
+  /// while offline). The queue entry is read again here, inside the row chain,
+  /// so a save that finished meanwhile is never sent twice or overwritten.
+  Future<bool> _uploadPendingPdfPages(
+      String pdfId, String userId, String tempPath) async {
+    if (_supabase.currentUser?.id != userId) return false;
+    final entry = _pendingPdfPages()[pdfId];
+    if (entry is! Map) return true;
+
+    // Queued by another account on this device: leave it for that account.
+    final owner = entry['user_id']?.toString() ?? '';
+    if (owner.isNotEmpty && owner != userId) return true;
+
+    final pages = _pendingPagesOf(entry);
+    final file =
+        File('$tempPath/pdf_pages_cache/$pdfId/saved_annotations.json');
+    if (pages.isEmpty || !await file.exists()) {
+      // Nothing left on disk to send (the system cleared the temp folder).
+      await _clearPendingPdfPages(pdfId, null);
+      return true;
+    }
+
+    final Map<String, dynamic> local;
+    try {
+      local = Map<String, dynamic>.from(
+          jsonDecode(await file.readAsString()) as Map);
+    } catch (_) {
+      // The file is being rewritten right now; try again on the next pass.
+      return true;
+    }
+
+    final pagesToSend = <String, dynamic>{};
+    for (final page in pages) {
+      final objects = local['$page'];
+      if (objects is List) pagesToSend['$page'] = {'objects': objects};
+    }
+    if (pagesToSend.isEmpty) {
+      await _clearPendingPdfPages(pdfId, null);
+      return true;
+    }
+
     try {
       final existing = await _supabase.client
           .from('user_pdf_workspaces')
           .select('annotations')
-          .eq('user_id', user.id)
+          .eq('user_id', userId)
           .eq('pdf_id', pdfId)
-          .maybeSingle();
+          .maybeSingle()
+          .timeout(_rowWriteTimeout);
 
       final currentAnnotations = Map<String, dynamic>.from(
         (existing != null ? existing['annotations'] : null) as Map? ?? {},
-      );
-
-      currentAnnotations[pageNumber.toString()] = {
-        'objects': strokes.map((obj) => obj.toJson()).toList(),
-      };
+      )..addAll(pagesToSend);
 
       await _supabase.client.from('user_pdf_workspaces').upsert({
-        'user_id': user.id,
+        'user_id': userId,
         'pdf_id': pdfId,
-        'station_id': stationId,
+        'station_id': entry['station_id']?.toString() ?? '',
         'annotations': currentAnnotations,
         'updated_at': DateTime.now().toIso8601String(),
-      }, onConflict: 'user_id,pdf_id');
+      }, onConflict: 'user_id,pdf_id').timeout(_pdfRowWriteTimeout);
+      await _clearPendingPdfPages(pdfId, pages);
+      return true;
     } catch (e) {
-      print('Error saving PDF annotations: $e');
+      print('Error syncing pending PDF annotations: $e');
+      if (_isPermanentWriteError(e)) {
+        await _clearPendingPdfPages(pdfId, null);
+        return true;
+      }
+      return false;
     }
   }
 
@@ -1482,21 +1678,107 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
     if (user == null || stationId == null) return;
 
     final fieldName = isExamMode ? 'exam_layer' : 'notes_layer';
+    await _runRowExclusive('slide:$slideId', () async {
+      try {
+        await _supabase.client.from('user_slide_workspaces').upsert({
+          'user_id': user.id,
+          'slide_id': slideId,
+          'station_id': stationId,
+          fieldName: {
+            // v2: strokes مضغوطة، الصور تُحفظ بالتنسيق القديم كما هي
+            'objects': _serializeObjectsV2(strokes),
+          },
+          'updated_at': DateTime.now().toIso8601String(),
+        }, onConflict: 'user_id,slide_id').timeout(_rowWriteTimeout);
+        await _removePendingStrokes(stationId, slideId,
+            isExamMode: isExamMode);
+      } catch (_) {
+        await _setPendingStrokes(stationId, slideId, strokes,
+            isExamMode: isExamMode);
+        await _cache.setCache(_pendingStrokesOwnerKey, user.id,
+            const Duration(days: 36500));
+      }
+    });
+  }
+
+  // Account that queued the pending slide notes. The background sync below
+  // uploads them only for this account, never into another student's notes.
+  // (The key must not start with 'pending_slide_strokes_': that prefix is
+  // reserved for the per-station queues.)
+  static const String _pendingStrokesOwnerKey =
+      'slide_strokes_pending_owner_v1';
+  static bool _isSyncingAllStrokes = false;
+
+  /// Uploads every queued slide-notes save, for all stations, without opening
+  /// them. Safe to call often: it does no network call when nothing is queued
+  /// and stops after two failures in a row (still offline).
+  Future<void> syncAllPendingSlideStrokes() async {
+    final user = _supabase.currentUser;
+    if (user == null || _isSyncingAllStrokes) return;
+    final owner = _cache.getCacheAllowExpired(_pendingStrokesOwnerKey);
+    if (owner is String && owner.isNotEmpty && owner != user.id) return;
+
+    _isSyncingAllStrokes = true;
+    try {
+      const notesPrefix = 'pending_slide_strokes_';
+      const examPrefix = 'pending_exam_slide_strokes_';
+      var failures = 0;
+      for (final key in _cache.keys.toList()) {
+        final isExam = key.startsWith(examPrefix);
+        if (!isExam && !key.startsWith(notesPrefix)) continue;
+        final stationId =
+            key.substring((isExam ? examPrefix : notesPrefix).length);
+        final slideIds =
+            _pendingObjects(stationId, isExamMode: isExam).keys.toList();
+        for (final slideId in slideIds) {
+          final ok = await _runRowExclusive(
+              'slide:$slideId',
+              () => _uploadPendingSlideStrokes(
+                  stationId, slideId, user.id, isExam));
+          if (ok) {
+            failures = 0;
+          } else if (++failures >= 2) {
+            return;
+          }
+        }
+        if (_pendingObjects(stationId, isExamMode: isExam).isEmpty) {
+          await _cache.invalidateCache(key);
+        }
+      }
+    } catch (e) {
+      print('Pending slide notes sync paused: $e');
+    } finally {
+      _isSyncingAllStrokes = false;
+    }
+  }
+
+  /// Returns false only when the upload itself failed. The queue entry is read
+  /// again here, inside the row chain, so the newest queued copy is the one
+  /// sent and a save that already succeeded is not overwritten.
+  Future<bool> _uploadPendingSlideStrokes(
+      String stationId, String slideId, String userId, bool isExam) async {
+    if (_supabase.currentUser?.id != userId) return false;
+    final strokes = _pendingObjects(stationId, isExamMode: isExam)[slideId];
+    if (strokes == null) return true;
+
     try {
       await _supabase.client.from('user_slide_workspaces').upsert({
-        'user_id': user.id,
+        'user_id': userId,
         'slide_id': slideId,
         'station_id': stationId,
-        fieldName: {
-          // v2: strokes مضغوطة، الصور تُحفظ بالتنسيق القديم كما هي
+        (isExam ? 'exam_layer' : 'notes_layer'): {
           'objects': _serializeObjectsV2(strokes),
         },
         'updated_at': DateTime.now().toIso8601String(),
-      }, onConflict: 'user_id,slide_id');
-      await _removePendingStrokes(stationId, slideId, isExamMode: isExamMode);
-    } catch (_) {
-      await _setPendingStrokes(stationId, slideId, strokes,
-          isExamMode: isExamMode);
+      }, onConflict: 'user_id,slide_id').timeout(_rowWriteTimeout);
+      await _removePendingStrokes(stationId, slideId, isExamMode: isExam);
+      return true;
+    } catch (e) {
+      if (_isPermanentWriteError(e)) {
+        await _removePendingStrokes(stationId, slideId, isExamMode: isExam);
+        return true;
+      }
+      return false;
     }
   }
 
@@ -1504,39 +1786,18 @@ class SupabaseSlideWorkspaceRepository implements SlideWorkspaceRepository {
     final user = _supabase.currentUser;
     if (user == null || stationId.trim().isEmpty) return;
 
+    // Same per-slide upload as syncAllPendingSlideStrokes, so the two can run
+    // at the same time without one re-queuing what the other already sent.
     for (final isExam in [false, true]) {
-      final pending = _pendingObjects(stationId, isExamMode: isExam);
-      if (pending.isEmpty) continue;
-
-      final fieldName = isExam ? 'exam_layer' : 'notes_layer';
-      final remaining = Map<String, List<WorkspaceObject>>.from(pending);
-      for (final entry in pending.entries) {
-        try {
-          await _supabase.client.from('user_slide_workspaces').upsert({
-            'user_id': user.id,
-            'slide_id': entry.key,
-            'station_id': stationId,
-            fieldName: {
-              'objects': _serializeObjectsV2(entry.value),
-            },
-            'updated_at': DateTime.now().toIso8601String(),
-          }, onConflict: 'user_id,slide_id');
-          remaining.remove(entry.key);
-        } catch (_) {
-          break;
-        }
+      final slideIds =
+          _pendingObjects(stationId, isExamMode: isExam).keys.toList();
+      for (final slideId in slideIds) {
+        final ok = await _runRowExclusive(
+            'slide:$slideId',
+            () => _uploadPendingSlideStrokes(
+                stationId, slideId, user.id, isExam));
+        if (!ok) break;
       }
-
-      await _cache.setCache(
-        _pendingStrokesKey(stationId, isExamMode: isExam),
-        {
-          for (final entry in remaining.entries)
-            entry.key: {
-              'objects': entry.value.map((obj) => obj.toJson()).toList(),
-            },
-        },
-        const Duration(days: 36500),
-      );
     }
   }
 

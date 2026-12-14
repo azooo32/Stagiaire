@@ -8,6 +8,10 @@ class SecurityService {
   static bool _isSecure = false;
   static bool get isSecure => _isSecure;
 
+  /// True while a protected screen (video) is open. The app-wide recording
+  /// overlay in main.dart shows only while this is true.
+  static final ValueNotifier<bool> secureActive = ValueNotifier<bool>(false);
+
   static bool isDeviceRooted = false;
   static bool isDeviceCompromised = false;
 
@@ -80,11 +84,16 @@ class SecurityService {
     });
   }
 
-  static Future<void> enableSecure() async {
+  /// [allowScreenshots] (iOS only): still screenshots allowed, screen
+  /// recording still blocked. Android's FLAG_SECURE cannot separate them, so
+  /// it blocks both there.
+  static Future<void> enableSecure({bool allowScreenshots = false}) async {
     try {
       // لا نستدعي init() هنا — تم استدعاؤها مسبقاً من main.dart
-      await _channel.invokeMethod('enableSecure');
+      await _channel
+          .invokeMethod('enableSecure', {'allowScreenshots': allowScreenshots});
       _isSecure = true;
+      secureActive.value = true;
 
       // اقرأ الحالة الحالية فوراً
       final bool? captured = await _channel.invokeMethod<bool>('isCaptured');
@@ -100,6 +109,7 @@ class SecurityService {
     try {
       await _channel.invokeMethod('disableSecure');
       _isSecure = false;
+      secureActive.value = false;
       isScreenRecording.value = false;
     } catch (e) {
       debugPrint('Error disabling secure screen: $e');

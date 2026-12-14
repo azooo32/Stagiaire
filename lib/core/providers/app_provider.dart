@@ -10,6 +10,8 @@ import '../models/subject.dart';
 import '../models/question.dart';
 import '../services/supabase_service.dart';
 import '../services/cache_service.dart';
+import '../../features/slide_workspace/data/slide_workspace_repository.dart';
+import '../../features/exams/data/exam_repository.dart';
 
 class ClinicalSection {
   final String id;
@@ -179,9 +181,11 @@ class ProgressStream extends Stream<List<int>> {
   }
 }
 
-class AppProvider extends ChangeNotifier {
+class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   final SupabaseService _supabase = SupabaseService();
   final CacheService _cache = CacheService();
+  final SupabaseSlideWorkspaceRepository _workspaceRepository =
+      SupabaseSlideWorkspaceRepository();
 
   int _safeIntVal(dynamic val) {
     if (val is int) return val;
@@ -198,6 +202,15 @@ class AppProvider extends ChangeNotifier {
 
   AppProvider() {
     _loadTheme();
+    // Sync offline changes as soon as the student comes back to the app.
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(syncPendingChanges());
+    }
   }
 
   void _loadTheme() {
@@ -2041,8 +2054,29 @@ class AppProvider extends ChangeNotifier {
   void _startPendingAnswerSyncTimer() {
     _pendingAnswerSyncTimer ??=
         Timer.periodic(const Duration(seconds: 30), (_) {
-      unawaited(_syncPendingAnswers());
+      unawaited(syncPendingChanges());
     });
+  }
+
+  /// Uploads everything that was saved offline: question answers, slide notes,
+  /// PDF annotations and finished exams. Runs on app start, when the app returns to the
+  /// foreground and every 30 seconds, so the student never has to open the
+  /// questions or the file again to get them synced. Each part does no network
+  /// call when its queue is empty.
+  Future<void> syncPendingChanges() async {
+    if (!_supabase.isAuthenticated) return;
+    await _syncPendingAnswers();
+    try {
+      await _workspaceRepository.syncAllPendingSlideStrokes();
+      await _workspaceRepository.syncAllPendingPdfAnnotations();
+    } catch (e) {
+      print('Pending workspace sync paused: $e');
+    }
+    try {
+      await ExamRepository().syncPending();
+    } catch (e) {
+      print('Pending exams sync paused: $e');
+    }
   }
 
   Future<void> _syncPendingAnswers() async {
@@ -2122,6 +2156,7 @@ class AppProvider extends ChangeNotifier {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pendingAnswerSyncTimer?.cancel();
     _sessionCheckTimer?.cancel();
     super.dispose();
@@ -2322,7 +2357,7 @@ class AppProvider extends ChangeNotifier {
 
         // Calculate all clinical subjects progress on startup in the background
         unawaited(calculateAllClinicalProgress());
-        unawaited(_syncPendingAnswers());
+        unawaited(syncPendingChanges());
       }
     } catch (e) {
       print('Error loading Stagiaire initial data: $e');

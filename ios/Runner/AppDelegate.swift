@@ -7,6 +7,7 @@ import UIKit
   // نگه‌داری فیلدهای secure برای هر UIWindow جداگانه
   private var secureFields: [UIWindow: UITextField] = [:]
   private var isSecureEnabled: Bool = false
+  private var allowScreenshotsMode: Bool = false
   private var pollTimer: Timer?
   private var securityChannel: FlutterMethodChannel?
 
@@ -25,8 +26,10 @@ import UIKit
       guard let self = self else { return }
       switch call.method {
       case "enableSecure":
+        let args = call.arguments as? [String: Any]
+        let allowScreenshots = (args?["allowScreenshots"] as? Bool) ?? false
         DispatchQueue.main.async {
-          self.enableSecureOnAllWindows()
+          self.enableSecureOnAllWindows(allowScreenshots: allowScreenshots)
           result(true)
         }
       case "disableSecure":
@@ -63,7 +66,7 @@ import UIKit
         object: nil,
         queue: OperationQueue.main
       ) { [weak self] notification in
-        guard let self = self, self.isSecureEnabled else { return }
+        guard let self = self, self.isSecureEnabled, !self.allowScreenshotsMode else { return }
         if let newWindow = notification.object as? UIWindow {
           self.addSecureField(to: newWindow)
         }
@@ -76,13 +79,18 @@ import UIKit
 
   // MARK: - تفعيل الحماية على جميع الـ UIWindows
 
-  private func enableSecureOnAllWindows() {
+  private func enableSecureOnAllWindows(allowScreenshots: Bool = false) {
     isSecureEnabled = true
 
-    // أضف secureField لكل UIWindow موجود حالياً
-    for window in getAllWindows() {
-      addSecureField(to: window)
+    // Screenshots allowed (video screen): no secure field, so a still image
+    // can be taken; recording is still caught by isCaptured polling + the
+    // Flutter-side overlay.
+    if !allowScreenshots {
+      for window in getAllWindows() {
+        addSecureField(to: window)
+      }
     }
+    allowScreenshotsMode = allowScreenshots
 
     // ابدأ Polling كل ثانية كخط دفاع ثانٍ (يغطي Split View / Slide Over)
     startPolling()

@@ -1,3 +1,4 @@
+import '../../../../core/widgets/recording_blocked_notice.dart';
 import 'dart:async';
 import 'dart:ui';
 import 'dart:math' as math;
@@ -51,7 +52,7 @@ class _VideoScreenState extends State<VideoScreen>
   @override
   void initState() {
     super.initState();
-    SecurityService.enableSecure();
+    SecurityService.enableSecure(allowScreenshots: true);
     SecurityService.isScreenRecording.addListener(_onScreenRecordingChanged);
     _spinnerController = AnimationController(
       vsync: this,
@@ -458,42 +459,7 @@ class _VideoScreenState extends State<VideoScreen>
     );
   }
 
-  Widget _buildSecurityOverlay() {
-    return Container(
-      color: Colors.black,
-      width: double.infinity,
-      height: double.infinity,
-      padding: const EdgeInsets.all(24),
-      alignment: Alignment.center,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: const [
-          Icon(Icons.shield_rounded, color: Colors.redAccent, size: 52),
-          SizedBox(height: 14),
-          Text(
-            'شاشة محمية بالكامل',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 16,
-              fontWeight: FontWeight.bold,
-              fontFamily: 'Cairo',
-            ),
-            textAlign: TextAlign.center,
-          ),
-          SizedBox(height: 8),
-          Text(
-            'يُمنع تسجيل الشاشة أو التقاط الصور للحفاظ على سرية وحماية حقوق المحتوى.',
-            style: TextStyle(
-              color: Colors.white70,
-              fontSize: 12,
-              fontFamily: 'Cairo',
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildSecurityOverlay() => const RecordingBlockedNotice();
 
   Widget _buildLogoSpinner({double size = 64, double logoSize = 34}) {
     return AnimatedBuilder(

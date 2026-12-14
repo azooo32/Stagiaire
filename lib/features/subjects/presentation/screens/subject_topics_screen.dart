@@ -5,6 +5,7 @@ import '../../../../core/theme/colors.dart';
 import '../../../../core/models/question.dart';
 import '../../../../core/widgets/app_loader.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart';
+import '../../../exams/presentation/widgets/exams_tab.dart';
 
 class SubjectTopicsScreen extends StatefulWidget {
   final String subjectName;
@@ -24,6 +25,9 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
       {}; // Expanded state tracked dynamically
   List<String> _selectedSources = ['all'];
   bool _sourcesRestored = false;
+
+  /// false = the questions page, true = the exams ("اختبارات") page.
+  bool _examsMode = false;
 
   // ── Double pull-to-refresh ──────────────────────────────────────────────
   // First pull  → soft refresh (background delta sync, current behaviour)
@@ -675,6 +679,212 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
     );
   }
 
+  /// Equal-width control button for the questions header row.
+  Widget _ctlButton({
+    required bool isTablet,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+    bool active = false,
+    bool accent = false,
+  }) {
+    return Expanded(child: _ctlShell(isTablet, onTap, active, accent, icon, label));
+  }
+
+  Widget _ctlShell(bool isTablet, VoidCallback? onTap, bool active, bool accent,
+      IconData icon, String label,
+      {bool chevron = false}) {
+    final Color bg = active
+        ? Colors.white.withValues(alpha: 0.26)
+        : accent
+            ? const Color(0xFFA78BFA).withValues(alpha: 0.28)
+            : Colors.white.withValues(alpha: 0.13);
+    final Color border = active
+        ? Colors.white.withValues(alpha: 0.7)
+        : accent
+            ? const Color(0xFFA78BFA).withValues(alpha: 0.7)
+            : Colors.white.withValues(alpha: 0.2);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        height: isTablet ? 42 : 38,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: border),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, color: Colors.white, size: isTablet ? 19 : 16),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                maxLines: 1,
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: isTablet ? 13.5 : 11.5,
+                  fontWeight: FontWeight.w800,
+                  fontFamily: 'Cairo',
+                ),
+              ),
+              if (chevron) ...[
+                const SizedBox(width: 2),
+                Icon(Icons.keyboard_arrow_down_rounded,
+                    color: Colors.white, size: isTablet ? 18 : 15),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _viewModeButton(AppProvider provider, bool isTablet) {
+    PopupMenuItem<String> item(String value, IconData icon, String text) {
+      final on = provider.viewMode == value;
+      return PopupMenuItem<String>(
+        value: value,
+        child: Row(
+          textDirection: TextDirection.rtl,
+          children: [
+            Icon(on ? Icons.check_rounded : icon,
+                size: isTablet ? 22 : 17,
+                color: on
+                    ? const Color(0xFFA78BFA)
+                    : (provider.isDarkTheme
+                        ? AppColors.textMuted
+                        : const Color(0xFF64748B))),
+            const SizedBox(width: 8),
+            Text(text,
+                style: TextStyle(
+                  fontFamily: 'Cairo',
+                  fontSize: isTablet ? 14 : 12,
+                  fontWeight: FontWeight.bold,
+                  color: provider.isDarkTheme
+                      ? AppColors.text
+                      : const Color(0xFF1E1E50),
+                )),
+          ],
+        ),
+      );
+    }
+
+    final chapter = provider.viewMode == 'chapter';
+    return Expanded(
+      child: PopupMenuButton<String>(
+        initialValue: provider.viewMode,
+        onSelected: provider.setViewMode,
+        offset: const Offset(0, 40),
+        color: provider.isDarkTheme ? AppColors.surface2 : Colors.white,
+        elevation: 10,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: provider.isDarkTheme
+                ? const Color(0xFFA78BFA).withValues(alpha: 0.26)
+                : const Color(0xFFE2E8F0),
+          ),
+        ),
+        itemBuilder: (_) => [
+          item('chapter', Icons.folder_rounded, 'حسب الجابتر'),
+          item('topic', Icons.layers_rounded, 'حسب الموضوع'),
+        ],
+        child: _ctlShell(
+          isTablet,
+          null,
+          false,
+          false,
+          chapter ? Icons.folder_rounded : Icons.layers_rounded,
+          chapter ? 'الجابتر' : 'الموضوع',
+          chevron: true,
+        ),
+      ),
+    );
+  }
+
+  /// Two-page switch under the app bar: questions | exams.
+  /// Two separate buttons straight on the purple header: no track, no shadow.
+  Widget _modeToggle(AppProvider provider, bool isTablet) {
+    const purple = Color(0xFF5B3EEF);
+    Widget pill(String label, IconData icon, bool exams) {
+      final selected = _examsMode == exams;
+      return Expanded(
+        child: Semantics(
+          button: true,
+          selected: selected,
+          label: label,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              if (_examsMode != exams) setState(() => _examsMode = exams);
+            },
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              height: isTablet ? 46 : 42,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(13),
+                border: Border.all(
+                  color: selected
+                      ? Colors.white
+                      : Colors.white.withValues(alpha: 0.28),
+                ),
+              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon,
+                        size: isTablet ? 21 : 19,
+                        color: selected ? purple : Colors.white),
+                    const SizedBox(width: 7),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontFamily: 'Cairo',
+                        fontWeight: FontWeight.w800,
+                        fontSize: isTablet ? 15 : 14,
+                        color: selected ? purple : Colors.white,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: isTablet ? 520 : double.infinity),
+          child: Row(
+            children: [
+              pill('الأسئلة', Icons.quiz_rounded, false),
+              const SizedBox(width: 8),
+              pill('اختبارات', Icons.assignment_rounded, true),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final provider = Provider.of<AppProvider>(context);
@@ -915,262 +1125,57 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: provider.isDarkTheme
-                      ? const [Color(0xFF6047D6), Color(0xFF4930B6)]
-                      : const [Color(0xFF7B5EFF), Color(0xFF5B3EEF)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-              ),
-              padding: const EdgeInsets.only(bottom: 6, top: 2),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20.0),
-                child: Row(
-                  children: [
-                    // Reset Button
-                    GestureDetector(
-                      onTap: () =>
-                          _showResetProgressDialog(topicsGroup, provider),
-                      child: Container(
-                        padding: EdgeInsets.symmetric(
-                            horizontal: isTablet ? 14 : 8,
-                            vertical: isTablet ? 8 : 5),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(isTablet ? 14 : 12),
+            _modeToggle(provider, isTablet),
+            // Reset / order / solutions / view-mode: questions page only.
+            // One tidy row of equal-width buttons that always fits the screen.
+            if (!_examsMode)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                        maxWidth: isTablet ? 640 : double.infinity),
+                    child: Row(
+                      children: [
+                        _ctlButton(
+                          isTablet: isTablet,
+                          icon: Icons.refresh_rounded,
+                          label: 'إعادة التعيين',
+                          onTap: () =>
+                              _showResetProgressDialog(topicsGroup, provider),
                         ),
-                        child: Row(
-                          children: [
-                            Icon(Icons.refresh, color: Colors.white, size: isTablet ? 20 : 16),
-                            SizedBox(width: isTablet ? 8 : 6),
-                            Text(
-                              'إعادة التعيين',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: isTablet ? 14 : 11,
-                                fontWeight: FontWeight.bold,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (provider.isAdminOrOwner) ...[
-                      SizedBox(width: isTablet ? 12 : 8),
-                      GestureDetector(
-                        onTap: () =>
-                            _showReorderDialog(topicsGroup, provider),
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                              horizontal: isTablet ? 14 : 8,
-                              vertical: isTablet ? 8 : 5),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFA78BFA)
-                                .withValues(alpha: 0.25),
-                            borderRadius: BorderRadius.circular(isTablet ? 14 : 12),
-                            border: Border.all(
-                              color: const Color(0xFFA78BFA)
-                                  .withValues(alpha: 0.6),
-                            ),
+                        if (provider.isAdminOrOwner) ...[
+                          const SizedBox(width: 6),
+                          _ctlButton(
+                            isTablet: isTablet,
+                            icon: Icons.swap_vert_rounded,
+                            label: 'الترتيب',
+                            accent: true,
+                            onTap: () =>
+                                _showReorderDialog(topicsGroup, provider),
                           ),
-                          child: Row(
-                            children: [
-                              Icon(Icons.swap_vert_rounded,
-                                  color: Colors.white, size: isTablet ? 20 : 16),
-                              SizedBox(width: isTablet ? 8 : 5),
-                              Text(
-                                'ترتيب العناوين',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: isTablet ? 14 : 11,
-                                  fontWeight: FontWeight.bold,
-                                  fontFamily: 'Cairo',
-                                ),
-                              ),
-                            ],
-                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        _ctlButton(
+                          isTablet: isTablet,
+                          icon: provider.isAnswersRevealed
+                              ? Icons.visibility_rounded
+                              : Icons.visibility_off_outlined,
+                          label: 'الحلول',
+                          active: provider.isAnswersRevealed,
+                          onTap: () {
+                            provider
+                                .toggleAnswersRevealed(!provider.isAnswersRevealed);
+                            setState(() {});
+                          },
                         ),
-                      ),
-                    ],
-                    const Spacer(),
-
-                    GestureDetector(
-                      onTap: () {
-                        final val = !provider.isAnswersRevealed;
-                        provider.toggleAnswersRevealed(val);
-                        setState(() {
-                        });
-                      },
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        padding: EdgeInsets.symmetric(
-                            horizontal: isTablet ? 14 : 9,
-                            vertical: isTablet ? 8 : 6),
-                        decoration: BoxDecoration(
-                          color: provider.isAnswersRevealed
-                              ? Colors.white.withValues(alpha: 0.24)
-                              : Colors.white.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(isTablet ? 14 : 12),
-                          border: Border.all(
-                            color: provider.isAnswersRevealed
-                                ? const Color(0xFFA78BFA)
-                                    .withValues(alpha: 0.85)
-                                : Colors.white.withValues(alpha: 0.18),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              provider.isAnswersRevealed
-                                  ? Icons.visibility_rounded
-                                  : Icons.visibility_off_outlined,
-                              color: Colors.white,
-                              size: isTablet ? 19 : 15,
-                            ),
-                            SizedBox(width: isTablet ? 8 : 5),
-                            Text(
-                              'الحلول',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: isTablet ? 14 : 11,
-                                fontWeight: FontWeight.bold,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    SizedBox(width: isTablet ? 14 : 10),
-
-                    PopupMenuButton<String>(
-                      initialValue: provider.viewMode,
-                      onSelected: (String val) {
-                        provider.setViewMode(val);
-                      },
-                      offset: const Offset(0, 32),
-                      color: provider.isDarkTheme
-                          ? AppColors.surface2
-                          : Colors.white,
-                      elevation: 10,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: BorderSide(
-                          color: provider.isDarkTheme
-                              ? const Color(0xFFA78BFA).withValues(alpha: 0.26)
-                              : const Color(0xFFE2E8F0),
-                        ),
-                      ),
-                      itemBuilder: (BuildContext context) => [
-                        PopupMenuItem<String>(
-                          value: 'chapter',
-                          child: Row(
-                            textDirection: TextDirection.rtl,
-                            children: [
-                              Icon(
-                                provider.viewMode == 'chapter'
-                                    ? Icons.check_rounded
-                                    : Icons.folder_rounded,
-                                size: isTablet ? 22 : 17,
-                                color: provider.viewMode == 'chapter'
-                                    ? const Color(0xFFA78BFA)
-                                    : (provider.isDarkTheme
-                                        ? AppColors.textMuted
-                                        : const Color(0xFF64748B)),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'حسب الجابتر',
-                                style: TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: isTablet ? 14 : 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: provider.isDarkTheme
-                                      ? AppColors.text
-                                      : const Color(0xFF1E1E50),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        PopupMenuItem<String>(
-                          value: 'topic',
-                          child: Row(
-                            textDirection: TextDirection.rtl,
-                            children: [
-                              Icon(
-                                provider.viewMode == 'topic'
-                                    ? Icons.check_rounded
-                                    : Icons.layers_rounded,
-                                size: isTablet ? 22 : 17,
-                                color: provider.viewMode == 'topic'
-                                    ? const Color(0xFFA78BFA)
-                                    : (provider.isDarkTheme
-                                        ? AppColors.textMuted
-                                        : const Color(0xFF64748B)),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'حسب الموضوع',
-                                style: TextStyle(
-                                  fontFamily: 'Cairo',
-                                  fontSize: isTablet ? 14 : 12,
-                                  fontWeight: FontWeight.bold,
-                                  color: provider.isDarkTheme
-                                      ? AppColors.text
-                                      : const Color(0xFF1E1E50),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
+                        const SizedBox(width: 6),
+                        _viewModeButton(provider, isTablet),
                       ],
-                      child: Container(
-                        padding: EdgeInsets.symmetric(
-                            horizontal: isTablet ? 14 : 9,
-                            vertical: isTablet ? 8 : 6),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(isTablet ? 14 : 12),
-                          border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.18)),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              provider.viewMode == 'chapter'
-                                  ? Icons.folder_rounded
-                                  : Icons.layers_rounded,
-                              color: Colors.white,
-                              size: isTablet ? 18 : 14,
-                            ),
-                            SizedBox(width: isTablet ? 8 : 5),
-                            Text(
-                              provider.viewMode == 'chapter'
-                                  ? 'الجابتر'
-                                  : 'الموضوع',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: isTablet ? 14 : 11,
-                                fontWeight: FontWeight.bold,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                            SizedBox(width: isTablet ? 6 : 4),
-                            Icon(Icons.keyboard_arrow_down_rounded,
-                                color: Colors.white, size: isTablet ? 19 : 15),
-                          ],
-                        ),
-                      ),
                     ),
-                  ],
+                  ),
                 ),
               ),
-            ),
 
             // Curved Content Container
             Expanded(
@@ -1203,7 +1208,9 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
                 ),
                 child: Container(
                   constraints: BoxConstraints(maxWidth: (isTablet && !isLandscape) ? 800 : double.infinity),
-                  child: provider.isQuestionsLoading
+                  child: (_examsMode && !provider.isQuestionsLoading)
+                      ? ExamsTab(subjectName: widget.subjectName)
+                      : provider.isQuestionsLoading
                       ? const Center(child: LogoSpinner(size: 85, logoSize: 50))
                       : Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
