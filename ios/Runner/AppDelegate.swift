@@ -2,7 +2,7 @@ import Flutter
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
 
   // نگه‌داری فیلدهای secure برای هر UIWindow جداگانه
   private var secureFields: [UIWindow: UITextField] = [:]
@@ -15,10 +15,42 @@ import UIKit
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    let controller: FlutterViewController = window?.rootViewController as! FlutterViewController
+    // --- الإشعار الرسمي من iOS ---
+    if #available(iOS 11.0, *) {
+      NotificationCenter.default.addObserver(
+        forName: UIScreen.capturedDidChangeNotification,
+        object: nil,
+        queue: OperationQueue.main
+      ) { [weak self] _ in
+        self?.handleCaptureChange()
+      }
+    }
+
+    // --- استمع لإنشاء UIWindows جديدة (مثلاً عند Split View) ---
+    if #available(iOS 13.0, *) {
+      NotificationCenter.default.addObserver(
+        forName: UIWindow.didBecomeVisibleNotification,
+        object: nil,
+        queue: OperationQueue.main
+      ) { [weak self] notification in
+        guard let self = self, self.isSecureEnabled, !self.allowScreenshotsMode else { return }
+        if let newWindow = notification.object as? UIWindow {
+          self.addSecureField(to: newWindow)
+        }
+      }
+    }
+
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  // UIScene lifecycle (required with the iOS 27 SDK): the Flutter engine is
+  // created implicitly, so plugins and the security channel are set up here.
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+
     let channel = FlutterMethodChannel(
       name: "com.invetstecur.stagiaire/security",
-      binaryMessenger: controller.binaryMessenger
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     self.securityChannel = channel
 
@@ -47,34 +79,6 @@ import UIKit
         result(FlutterMethodNotImplemented)
       }
     })
-
-    // --- الإشعار الرسمي من iOS ---
-    if #available(iOS 11.0, *) {
-      NotificationCenter.default.addObserver(
-        forName: UIScreen.capturedDidChangeNotification,
-        object: nil,
-        queue: OperationQueue.main
-      ) { [weak self] _ in
-        self?.handleCaptureChange()
-      }
-    }
-
-    // --- استمع لإنشاء UIWindows جديدة (مثلاً عند Split View) ---
-    if #available(iOS 13.0, *) {
-      NotificationCenter.default.addObserver(
-        forName: UIWindow.didBecomeVisibleNotification,
-        object: nil,
-        queue: OperationQueue.main
-      ) { [weak self] notification in
-        guard let self = self, self.isSecureEnabled, !self.allowScreenshotsMode else { return }
-        if let newWindow = notification.object as? UIWindow {
-          self.addSecureField(to: newWindow)
-        }
-      }
-    }
-
-    GeneratedPluginRegistrant.register(with: self)
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
   // MARK: - تفعيل الحماية على جميع الـ UIWindows
