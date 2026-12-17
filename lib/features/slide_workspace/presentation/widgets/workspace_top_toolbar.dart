@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../domain/entities/slide_workspace_models.dart';
 import '../controllers/slide_workspace_controller.dart';
+import 'pdf_lecture_recording_bar.dart';
 import 'slide_workspace_chrome.dart';
 
 class WorkspaceLogo extends StatelessWidget {
@@ -70,6 +71,22 @@ class WorkspaceTopToolbar extends StatelessWidget {
   final bool isRecordingLecture;
   final bool isOwner;
 
+  /// Lecture recording controls shown in the header between the brand and
+  /// the tools (tablets only; phones keep the floating bar at the bottom).
+  final Widget? recordingBar;
+
+  /// PDF header: no study-mode eye, no zoom buttons / zoom % (pinch zoom
+  /// shows a short indicator instead), back arrow pointing right, undo/redo
+  /// actions swapped for RTL, and the refresh button only when it works.
+  final bool pdfStyle;
+
+  /// "⋮" menu shown where the zoom % was (PDF): its items and selection.
+  final PopupMenuItemBuilder<String>? menuItemsBuilder;
+  final ValueChanged<String>? onMenuSelected;
+
+  /// Study-timer countdown shown with the tools while it runs (PDF).
+  final Widget? timerChip;
+
   const WorkspaceTopToolbar({
     super.key,
     required this.controller,
@@ -91,7 +108,87 @@ class WorkspaceTopToolbar extends StatelessWidget {
     this.onRecordLecture,
     this.isRecordingLecture = false,
     this.isOwner = false,
+    this.recordingBar,
+    this.pdfStyle = false,
+    this.menuItemsBuilder,
+    this.onMenuSelected,
+    this.timerChip,
   });
+
+  bool get _showRefresh => !pdfStyle || onRefreshCache != null;
+
+  bool get _hasMenu => menuItemsBuilder != null;
+
+  Widget _menuButton({required double iconExtent, required double iconSize}) {
+    return PopupMenuButton<String>(
+      tooltip: 'المزيد',
+      offset: Offset(0, iconExtent + 6),
+      color: isDark ? const Color(0xFF242038) : Colors.white,
+      surfaceTintColor: Colors.transparent,
+      elevation: 8,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: isDark ? const Color(0xFF3A3358) : const Color(0xFFE6E1F3),
+        ),
+      ),
+      onSelected: onMenuSelected,
+      itemBuilder: menuItemsBuilder!,
+      child: SizedBox(
+        width: iconExtent,
+        height: iconExtent,
+        child: Icon(Icons.more_vert_rounded,
+            size: iconSize + 2, color: _foreground),
+      ),
+    );
+  }
+
+  /// Zoom -/+ buttons (slides only).
+  List<Widget> _zoomControls({
+    required double iconExtent,
+    required double iconSize,
+  }) =>
+      pdfStyle
+          ? const []
+          : [
+              _zoomGroup(iconExtent: iconExtent, iconSize: iconSize),
+              const SizedBox(width: 10),
+            ];
+
+  /// What follows undo/redo in the tools row: zoom % (slides) or the timer
+  /// countdown + "⋮" menu (PDF).
+  List<Widget> _endTools({
+    required double iconExtent,
+    required double iconSize,
+  }) =>
+      pdfStyle
+          ? [
+              if (timerChip != null) ...[
+                const SizedBox(width: 10),
+                timerChip!,
+              ],
+              if (_hasMenu) ...[
+                const SizedBox(width: 6),
+                _menuButton(iconExtent: iconExtent, iconSize: iconSize),
+              ],
+            ]
+          : [const SizedBox(width: 12), _zoomPercent()];
+
+  /// Refresh / reorder / back at the end of the first row.
+  List<Widget> _trailingButtons({
+    required double iconExtent,
+    required double iconSize,
+    required double gap,
+  }) =>
+      [
+        if (_showRefresh) ...[
+          _refreshButton(iconExtent: iconExtent, iconSize: iconSize),
+          SizedBox(width: gap),
+        ],
+        _reorderButton(iconExtent: iconExtent, iconSize: iconSize),
+        if (onReorderSlides != null) SizedBox(width: gap),
+        _backButton(iconExtent: iconExtent, iconSize: iconSize),
+      ];
 
   static const _toolOrder = [
     WorkspaceTool.pen,
@@ -123,6 +220,14 @@ class WorkspaceTopToolbar extends StatelessWidget {
       controller.selectedTool == WorkspaceTool.eraser ||
       controller.selectedTool == WorkspaceTool.shape;
 
+  bool get _showLaserOptions =>
+      showLaserTool &&
+      (controller.selectedTool == WorkspaceTool.laserDot ||
+          controller.selectedTool == WorkspaceTool.laserTrail);
+
+  /// Pen options (colors + stroke) or the laser size control.
+  bool get _hasToolOptions => _showDrawingOptions || _showLaserOptions;
+
   Color get _foreground => isDark ? Colors.white : workspaceInk;
 
   @override
@@ -137,7 +242,20 @@ class WorkspaceTopToolbar extends StatelessWidget {
     final iconSize = isPhone ? 16.0 : 18.0;
 
     if (isLargeLandscape) {
+      if (recordingBar != null) {
+        return _buildLandscapeRecording(context,
+            iconExtent: iconExtent, iconSize: iconSize);
+      }
       return _buildLandscape(context, iconExtent: iconExtent, iconSize: iconSize);
+    }
+
+    if (recordingBar != null && !isPhone) {
+      return _buildPortraitRecording(
+        context,
+        isLargePortrait: isLargePortrait,
+        iconExtent: iconExtent,
+        iconSize: iconSize,
+      );
     }
 
     return _buildPortrait(
@@ -183,23 +301,276 @@ class WorkspaceTopToolbar extends StatelessWidget {
                             iconExtent: iconExtent, iconSize: iconSize),
                         const SizedBox(width: 10),
                       ],
-                      _zoomGroup(iconExtent: iconExtent, iconSize: iconSize),
-                      const SizedBox(width: 10),
+                      if (_showLaserOptions) ...[
+                        _laserSizeGroup(
+                            iconExtent: iconExtent, iconSize: iconSize),
+                        const SizedBox(width: 10),
+                      ],
+                      ..._zoomControls(
+                          iconExtent: iconExtent, iconSize: iconSize),
                       _historyButtons(
                           iconExtent: iconExtent, iconSize: iconSize),
-                      const SizedBox(width: 12),
-                      _zoomPercent(),
+                      ..._endTools(iconExtent: iconExtent, iconSize: iconSize),
                     ],
                   ),
                 ),
               ),
             ),
             const SizedBox(width: 16),
-            _refreshButton(iconExtent: iconExtent, iconSize: iconSize),
-            const SizedBox(width: 8),
-            _reorderButton(iconExtent: iconExtent, iconSize: iconSize),
-            if (onReorderSlides != null) const SizedBox(width: 8),
-            _backButton(iconExtent: iconExtent, iconSize: iconSize),
+            ..._trailingButtons(
+                iconExtent: iconExtent, iconSize: iconSize, gap: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ── Width estimates (only used to decide 1 or 2 header rows) ──────────
+
+  int get _toolIconCount =>
+      _toolOrder.length +
+      (showLaserTool ? 1 : 0) +
+      (onRecordLecture != null ? 1 : 0) +
+      (onAddSlide != null && showAddSlideButton ? 1 : 0) +
+      (pdfStyle ? 1 : 2); // add image (+ study mode on slides)
+
+  double _toolGroupWidth(double iconExtent, {required bool includeColors}) =>
+      (compact ? 8 : 14) +
+      2 +
+      _toolIconCount * iconExtent +
+      (includeColors ? 15 + (_colors.length + 1) * 29 : 0);
+
+  double _strokeGroupWidth(double iconExtent) => 8 + 2 * iconExtent + 24;
+
+  double _zoomGroupWidth(double iconExtent) => 8 + 2 * iconExtent;
+
+  static const double _zoomPercentWidth = 56;
+  static const double _timerChipWidth = 92;
+
+  /// Width of what follows the tool options in the tools row.
+  double _endToolsWidth(double iconExtent) => pdfStyle
+      ? 2 * iconExtent +
+          (timerChip != null ? 10 + _timerChipWidth : 0) +
+          (_hasMenu ? 6 + iconExtent : 0)
+      : _zoomGroupWidth(iconExtent) +
+          10 +
+          2 * iconExtent +
+          12 +
+          _zoomPercentWidth;
+
+  /// Large landscape while recording: brand, recording bar, tools. The pen
+  /// colors / stroke move to a second row only when they don't fit.
+  Widget _buildLandscapeRecording(
+    BuildContext context, {
+    required double iconExtent,
+    required double iconSize,
+  }) {
+    const firstRowHeight = 64.0;
+    const secondRowHeight = 52.0;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final fixedWidth = 36 +
+            (showBrand ? 112 + 20 : 0) +
+            PdfLectureRecordingBar.denseWidth +
+            16 +
+            16 +
+            (_showRefresh ? iconExtent + 8 : 0) +
+            (onReorderSlides != null ? iconExtent + 8 : 0) +
+            iconExtent; // back
+        final available = constraints.maxWidth - fixedWidth;
+        final optionsWidth = _showDrawingOptions
+            ? _toolGroupWidth(iconExtent, includeColors: true) -
+                _toolGroupWidth(iconExtent, includeColors: false) +
+                _strokeGroupWidth(iconExtent) +
+                10
+            : (_showLaserOptions ? _laserGroupWidth(iconExtent) + 10 : 0);
+        final oneRowTools = _toolGroupWidth(iconExtent, includeColors: false) +
+            optionsWidth +
+            10 +
+            _endToolsWidth(iconExtent);
+        // Allow a slight shrink before wrapping to a second row.
+        final optionsInline =
+            _hasToolOptions && oneRowTools * 0.9 <= available;
+        final optionsBelow = _hasToolOptions && !optionsInline;
+        final drawingInline = _showDrawingOptions && optionsInline;
+        final laserInline = _showLaserOptions && optionsInline;
+
+        return SizedBox(
+          height: firstRowHeight + (optionsBelow ? secondRowHeight : 0),
+          child: Column(
+            children: [
+              SizedBox(
+                height: firstRowHeight,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
+                  child: Row(
+                    children: [
+                      if (showBrand) _brand(width: 112, height: 34),
+                      if (showBrand) const SizedBox(width: 20),
+                      recordingBar!,
+                      const SizedBox(width: 16),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerRight,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _toolGroup(
+                                  context,
+                                  iconExtent: iconExtent,
+                                  iconSize: iconSize,
+                                  includeColors: drawingInline,
+                                ),
+                                const SizedBox(width: 10),
+                                if (drawingInline) ...[
+                                  _strokeWidthGroup(
+                                      iconExtent: iconExtent,
+                                      iconSize: iconSize),
+                                  const SizedBox(width: 10),
+                                ],
+                                if (laserInline) ...[
+                                  _laserSizeGroup(
+                                      iconExtent: iconExtent,
+                                      iconSize: iconSize),
+                                  const SizedBox(width: 10),
+                                ],
+                                ..._zoomControls(
+                                    iconExtent: iconExtent,
+                                    iconSize: iconSize),
+                                _historyButtons(
+                                    iconExtent: iconExtent,
+                                    iconSize: iconSize),
+                                ..._endTools(iconExtent: iconExtent, iconSize: iconSize),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 16),
+                      ..._trailingButtons(
+                          iconExtent: iconExtent, iconSize: iconSize, gap: 8),
+                    ],
+                  ),
+                ),
+              ),
+              if (optionsBelow)
+                SizedBox(
+                  height: secondRowHeight,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: _toolOptions(
+                            iconExtent: iconExtent,
+                            iconSize: iconSize,
+                            isPhone: false,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  /// Tablet portrait while recording: brand + recording bar + undo/back on
+  /// the first row; tools, zoom and pen options on the second.
+  Widget _buildPortraitRecording(
+    BuildContext context, {
+    required bool isLargePortrait,
+    required double iconExtent,
+    required double iconSize,
+  }) {
+    const firstRowHeight = 56.0;
+    const secondRowHeight = 52.0;
+
+    return SizedBox(
+      height: firstRowHeight + secondRowHeight,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Column(
+          children: [
+            SizedBox(
+              height: firstRowHeight,
+              child: Row(
+                children: [
+                  if (showBrand)
+                    _brand(
+                      width: isLargePortrait ? 112 : 104,
+                      height: isLargePortrait ? 34 : 32,
+                    ),
+                  if (showBrand) const SizedBox(width: 18),
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: recordingBar!,
+                      ),
+                    ),
+                  ),
+                  if (timerChip != null) ...[
+                    const SizedBox(width: 10),
+                    timerChip!,
+                  ],
+                  const SizedBox(width: 10),
+                  _historyButtons(iconExtent: iconExtent, iconSize: iconSize),
+                  if (_hasMenu) ...[
+                    const SizedBox(width: 6),
+                    _menuButton(iconExtent: iconExtent, iconSize: iconSize),
+                  ],
+                  const SizedBox(width: 8),
+                  ..._trailingButtons(
+                      iconExtent: iconExtent, iconSize: iconSize, gap: 8),
+                ],
+              ),
+            ),
+            SizedBox(
+              height: secondRowHeight,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _toolGroup(
+                        context,
+                        iconExtent: iconExtent,
+                        iconSize: iconSize,
+                        includeColors: false,
+                      ),
+                      if (!pdfStyle) ...[
+                        const SizedBox(width: 10),
+                        _zoomGroup(iconExtent: iconExtent, iconSize: iconSize),
+                        const SizedBox(width: 6),
+                        _zoomPercent(),
+                      ],
+                      if (_hasToolOptions) ...[
+                        const SizedBox(width: 10),
+                        ..._toolOptions(
+                          iconExtent: iconExtent,
+                          iconSize: iconSize,
+                          isPhone: false,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -218,7 +589,7 @@ class WorkspaceTopToolbar extends StatelessWidget {
 
     if (isLargePortrait) {
       return SizedBox(
-        height: firstRowHeight + (_showDrawingOptions ? secondRowHeight : 0),
+        height: firstRowHeight + (_hasToolOptions ? secondRowHeight : 0),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Column(
@@ -236,23 +607,30 @@ class WorkspaceTopToolbar extends StatelessWidget {
                       includeColors: false,
                     ),
                     const Spacer(),
-                    _zoomGroup(
-                      iconExtent: iconExtent,
-                      iconSize: iconSize,
-                      showPercentInside: true,
-                    ),
-                    const SizedBox(width: 10),
+                    if (!pdfStyle) ...[
+                      _zoomGroup(
+                        iconExtent: iconExtent,
+                        iconSize: iconSize,
+                        showPercentInside: true,
+                      ),
+                      const SizedBox(width: 10),
+                    ],
+                    if (timerChip != null) ...[
+                      timerChip!,
+                      const SizedBox(width: 10),
+                    ],
                     _historyButtons(iconExtent: iconExtent, iconSize: iconSize),
+                    if (_hasMenu) ...[
+                      const SizedBox(width: 6),
+                      _menuButton(iconExtent: iconExtent, iconSize: iconSize),
+                    ],
                     const SizedBox(width: 8),
-                    _refreshButton(iconExtent: iconExtent, iconSize: iconSize),
-                    const SizedBox(width: 8),
-                    _reorderButton(iconExtent: iconExtent, iconSize: iconSize),
-                    if (onReorderSlides != null) const SizedBox(width: 8),
-                    _backButton(iconExtent: iconExtent, iconSize: iconSize),
+                    ..._trailingButtons(
+                        iconExtent: iconExtent, iconSize: iconSize, gap: 8),
                   ],
                 ),
               ),
-              if (_showDrawingOptions)
+              if (_hasToolOptions)
                 SizedBox(
                   height: secondRowHeight,
                   child: Center(
@@ -260,12 +638,11 @@ class WorkspaceTopToolbar extends StatelessWidget {
                       fit: BoxFit.scaleDown,
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _colorGroup(isPhone: false),
-                          const SizedBox(width: 10),
-                          _strokeWidthGroup(
-                              iconExtent: iconExtent, iconSize: iconSize),
-                        ],
+                        children: _toolOptions(
+                          iconExtent: iconExtent,
+                          iconSize: iconSize,
+                          isPhone: false,
+                        ),
                       ),
                     ),
                   ),
@@ -277,7 +654,7 @@ class WorkspaceTopToolbar extends StatelessWidget {
     }
 
     return SizedBox(
-      height: firstRowHeight + (_showDrawingOptions ? secondRowHeight : 0),
+      height: firstRowHeight + (_hasToolOptions ? secondRowHeight : 0),
       child: Padding(
         padding: EdgeInsets.symmetric(horizontal: isPhone ? 6 : 16),
         child: Column(
@@ -286,12 +663,17 @@ class WorkspaceTopToolbar extends StatelessWidget {
               height: firstRowHeight,
               child: Row(
                 children: [
-                  if (showBrand)
+                  // Phones: the running timer takes the brand's place.
+                  if (isPhone && timerChip != null) ...[
+                    timerChip!,
+                    const SizedBox(width: 6),
+                  ] else if (showBrand) ...[
                     _brand(
                       width: isPhone ? 64 : 104,
                       height: isPhone ? 29 : 32,
                     ),
-                  if (showBrand) SizedBox(width: isPhone ? 8 : 22),
+                    SizedBox(width: isPhone ? 8 : 22),
+                  ],
                   Expanded(
                     child: Align(
                       alignment: Alignment.centerRight,
@@ -307,18 +689,25 @@ class WorkspaceTopToolbar extends StatelessWidget {
                       ),
                     ),
                   ),
+                  if (!isPhone && timerChip != null) ...[
+                    const SizedBox(width: 10),
+                    timerChip!,
+                  ],
                   SizedBox(width: isPhone ? 2 : 10),
                   _historyButtons(iconExtent: iconExtent, iconSize: iconSize),
+                  if (_hasMenu) ...[
+                    SizedBox(width: isPhone ? 0 : 6),
+                    _menuButton(iconExtent: iconExtent, iconSize: iconSize),
+                  ],
                   SizedBox(width: isPhone ? 2 : 8),
-                  _refreshButton(iconExtent: iconExtent, iconSize: iconSize),
-                  SizedBox(width: isPhone ? 2 : 8),
-                  _reorderButton(iconExtent: iconExtent, iconSize: iconSize),
-                  if (onReorderSlides != null) SizedBox(width: isPhone ? 2 : 8),
-                  _backButton(iconExtent: iconExtent, iconSize: iconSize),
+                  ..._trailingButtons(
+                      iconExtent: iconExtent,
+                      iconSize: iconSize,
+                      gap: isPhone ? 2 : 8),
                 ],
               ),
             ),
-            if (_showDrawingOptions)
+            if (_hasToolOptions)
               SizedBox(
                 height: secondRowHeight,
                 child: Center(
@@ -327,14 +716,18 @@ class WorkspaceTopToolbar extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        _colorGroup(isPhone: isPhone),
-                        SizedBox(width: isPhone ? 6 : 10),
-                        _strokeWidthGroup(
-                            iconExtent: iconExtent, iconSize: iconSize),
-                        SizedBox(width: isPhone ? 6 : 10),
-                        _zoomGroup(iconExtent: iconExtent, iconSize: iconSize),
-                        SizedBox(width: isPhone ? 7 : 12),
-                        _zoomPercent(),
+                        ..._toolOptions(
+                          iconExtent: iconExtent,
+                          iconSize: iconSize,
+                          isPhone: isPhone,
+                        ),
+                        if (!pdfStyle) ...[
+                          SizedBox(width: isPhone ? 6 : 10),
+                          _zoomGroup(
+                              iconExtent: iconExtent, iconSize: iconSize),
+                          SizedBox(width: isPhone ? 7 : 12),
+                          _zoomPercent(),
+                        ],
                       ],
                     ),
                   ),
@@ -483,18 +876,19 @@ class WorkspaceTopToolbar extends StatelessWidget {
               iconSize: iconSize,
               onTap: onAddSlide,
             ),
-          WorkspaceIconButton(
-            icon: controller.isStudyMode
-                ? Icons.visibility_rounded
-                : Icons.visibility_off_rounded,
-            tooltip:
-                controller.isStudyMode ? 'Study mode on' : 'Study mode off',
-            selected: !controller.isStudyMode,
-            foregroundColor: _foreground,
-            size: iconExtent,
-            iconSize: iconSize,
-            onTap: controller.toggleStudyMode,
-          ),
+          if (!pdfStyle) // study mode eye: slides only
+            WorkspaceIconButton(
+              icon: controller.isStudyMode
+                  ? Icons.visibility_rounded
+                  : Icons.visibility_off_rounded,
+              tooltip:
+                  controller.isStudyMode ? 'Study mode on' : 'Study mode off',
+              selected: !controller.isStudyMode,
+              foregroundColor: _foreground,
+              size: iconExtent,
+              iconSize: iconSize,
+              onTap: controller.toggleStudyMode,
+            ),
           WorkspaceIconButton(
             icon: Icons.image_search_outlined,
             tooltip: 'Add image to workspace',
@@ -593,6 +987,81 @@ class WorkspaceTopToolbar extends StatelessWidget {
               onTap: () => controller.selectColor(Colors.pink),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  /// Options of the selected tool: pen colors + stroke, or the laser size.
+  List<Widget> _toolOptions({
+    required double iconExtent,
+    required double iconSize,
+    required bool isPhone,
+  }) {
+    if (_showDrawingOptions) {
+      return [
+        _colorGroup(isPhone: isPhone),
+        SizedBox(width: isPhone ? 6 : 10),
+        _strokeWidthGroup(iconExtent: iconExtent, iconSize: iconSize),
+      ];
+    }
+    if (_showLaserOptions) {
+      return [_laserSizeGroup(iconExtent: iconExtent, iconSize: iconSize)];
+    }
+    return const [];
+  }
+
+  double _laserGroupWidth(double iconExtent) => 8 + 2 * iconExtent + 50;
+
+  /// Laser size -/+ (saved on the device and in recorded laser events).
+  Widget _laserSizeGroup({
+    required double iconExtent,
+    required double iconSize,
+  }) {
+    const laserRed = Color(0xFFFF3B30);
+    return ToolbarCapsule(
+      isDark: isDark,
+      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          WorkspaceIconButton(
+            icon: Icons.remove_rounded,
+            tooltip: 'تصغير الليزر',
+            foregroundColor: _foreground,
+            size: iconExtent,
+            iconSize: iconSize,
+            onTap: controller.canShrinkLaser ? controller.shrinkLaser : null,
+          ),
+          SizedBox(
+            width: 50,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.adjust_rounded, color: laserRed, size: 13),
+                  const SizedBox(width: 2),
+                  Text(
+                    '${(controller.laserSize * 100).round()}%',
+                    style: const TextStyle(
+                      color: laserRed,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          WorkspaceIconButton(
+            icon: Icons.add_rounded,
+            tooltip: 'تكبير الليزر',
+            foregroundColor: _foreground,
+            size: iconExtent,
+            iconSize: iconSize,
+            onTap: controller.canGrowLaser ? controller.growLaser : null,
+          ),
         ],
       ),
     );
@@ -707,24 +1176,27 @@ class WorkspaceTopToolbar extends StatelessWidget {
     required double iconExtent,
     required double iconSize,
   }) {
+    // PDF (RTL): the arrow pointing right undoes, the one pointing left redoes.
+    final undo = controller.canUndo ? controller.undo : null;
+    final redo = controller.canRedo ? controller.redo : null;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         WorkspaceIconButton(
           icon: Icons.undo_rounded,
-          tooltip: 'Undo',
+          tooltip: pdfStyle ? 'إعادة' : 'Undo',
           foregroundColor: _foreground,
           size: iconExtent,
           iconSize: iconSize,
-          onTap: controller.canUndo ? controller.undo : null,
+          onTap: pdfStyle ? redo : undo,
         ),
         WorkspaceIconButton(
           icon: Icons.redo_rounded,
-          tooltip: 'Redo',
+          tooltip: pdfStyle ? 'تراجع' : 'Redo',
           foregroundColor: _foreground,
           size: iconExtent,
           iconSize: iconSize,
-          onTap: controller.canRedo ? controller.redo : null,
+          onTap: pdfStyle ? undo : redo,
         ),
       ],
     );
@@ -808,8 +1280,8 @@ class WorkspaceTopToolbar extends StatelessWidget {
     required double iconSize,
   }) {
     return WorkspaceIconButton(
-      icon: Icons.arrow_back_rounded,
-      tooltip: 'Back',
+      icon: pdfStyle ? Icons.arrow_forward_rounded : Icons.arrow_back_rounded,
+      tooltip: pdfStyle ? 'خروج' : 'Back',
       foregroundColor: _foreground,
       size: iconExtent,
       iconSize: iconSize,

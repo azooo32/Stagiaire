@@ -1,25 +1,30 @@
 import 'package:flutter/material.dart';
 
-import '../../../../core/constants/universities.dart' show kStages, kUniversities;
+import '../../../../core/constants/universities.dart'
+    show kSpecialties, kStages, kUniversities;
 import '../../domain/course_models.dart';
 import 'course_palette.dart';
 
 class CourseFormResult {
   final String title;
   final String description;
-  final String stage;
+  final String specialty;
+
+  /// One or more, in the official order; the first is courses.stage.
+  final List<String> stages;
   final List<String> universities;
 
   const CourseFormResult({
     required this.title,
     required this.description,
-    required this.stage,
+    required this.specialty,
+    required this.stages,
     required this.universities,
   });
 }
 
-/// Create / edit a course: name, description, ONE stage, ONE OR MORE
-/// universities. Returns null when cancelled.
+/// Create / edit a course: name, description, specialty, ONE OR MORE
+/// stages, ONE OR MORE universities. Returns null when cancelled.
 Future<CourseFormResult?> showCourseFormSheet(
   BuildContext context, {
   required bool dark,
@@ -51,7 +56,8 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
       TextEditingController(text: widget.course?.title ?? '');
   late final TextEditingController _desc =
       TextEditingController(text: widget.course?.description ?? '');
-  late String? _stage = widget.course?.stage;
+  late String _specialty = widget.course?.specialty ?? kSpecialties.first;
+  late final Set<String> _stages = {...?widget.course?.stages};
   late final Set<String> _unis = {...?widget.course?.universities};
   String? _error;
 
@@ -68,8 +74,8 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
       setState(() => _error = 'اكتب اسم الكورس');
       return;
     }
-    if (_stage == null) {
-      setState(() => _error = 'اختر المرحلة');
+    if (_stages.isEmpty) {
+      setState(() => _error = 'اختر مرحلة واحدة على الأقل');
       return;
     }
     if (_unis.isEmpty) {
@@ -84,7 +90,11 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
       CourseFormResult(
         title: title,
         description: _desc.text.trim(),
-        stage: _stage!,
+        specialty: _specialty,
+        stages: [
+          ...kStages.where(_stages.contains),
+          ..._stages.where((s) => !kStages.contains(s)),
+        ],
         universities: ordered,
       ),
     );
@@ -94,13 +104,14 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
   Widget build(BuildContext context) {
     final pal = CoursePalette(widget.dark);
     final editing = widget.course != null;
-    final stages = {...kStages, if (_stage != null) _stage!}.toList();
+    final specialties = {...kSpecialties, _specialty}.toList();
 
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
       child: ConstrainedBox(
-        constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(context).size.height * 0.9),
+        constraints:
+            BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.9),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -144,17 +155,42 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
-                    initialValue: _stage,
+                    initialValue: _specialty,
                     isExpanded: true,
                     decoration: const InputDecoration(
-                      labelText: 'المرحلة',
+                      labelText: 'التخصص',
                       border: OutlineInputBorder(),
                     ),
                     items: [
-                      for (final s in stages)
-                        DropdownMenuItem(value: s, child: Text(s, style: pal.style(14))),
+                      for (final sp in specialties)
+                        DropdownMenuItem(
+                            value: sp, child: Text(sp, style: pal.style(14))),
                     ],
-                    onChanged: (v) => setState(() => _stage = v),
+                    onChanged: (v) =>
+                        setState(() => _specialty = v ?? _specialty),
+                  ),
+                  const SizedBox(height: 16),
+                  // A course can serve more than one stage.
+                  Text('المراحل (${_stages.length})',
+                      style: pal.style(14, weight: FontWeight.w800)),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final st in {...kStages, ..._stages})
+                        FilterChip(
+                          label: Text(st,
+                              style: pal.style(12, weight: FontWeight.w600)),
+                          selected: _stages.contains(st),
+                          selectedColor:
+                              CoursePalette.primary.withValues(alpha: 0.18),
+                          checkmarkColor: CoursePalette.primary,
+                          onSelected: (on) => setState(() {
+                            on ? _stages.add(st) : _stages.remove(st);
+                          }),
+                        ),
+                    ],
                   ),
                   const SizedBox(height: 16),
                   Row(
@@ -172,7 +208,9 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
                           }
                         }),
                         child: Text(
-                          _unis.length == kUniversities.length ? 'إلغاء الكل' : 'تحديد الكل',
+                          _unis.length == kUniversities.length
+                              ? 'إلغاء الكل'
+                              : 'تحديد الكل',
                           style: pal.style(12.5, color: CoursePalette.primary),
                         ),
                       ),
@@ -184,9 +222,11 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
                     children: [
                       for (final u in {...kUniversities, ..._unis})
                         FilterChip(
-                          label: Text(u, style: pal.style(12, weight: FontWeight.w600)),
+                          label: Text(u,
+                              style: pal.style(12, weight: FontWeight.w600)),
                           selected: _unis.contains(u),
-                          selectedColor: CoursePalette.primary.withValues(alpha: 0.18),
+                          selectedColor:
+                              CoursePalette.primary.withValues(alpha: 0.18),
                           checkmarkColor: CoursePalette.primary,
                           onSelected: (on) => setState(() {
                             on ? _unis.add(u) : _unis.remove(u);
@@ -218,7 +258,9 @@ class _CourseFormSheetState extends State<_CourseFormSheet> {
                     onPressed: _submit,
                     child: Text(editing ? 'حفظ التعديلات' : 'إنشاء الكورس',
                         style: const TextStyle(
-                            fontFamily: 'Cairo', fontWeight: FontWeight.w800, fontSize: 15)),
+                            fontFamily: 'Cairo',
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15)),
                   ),
                 ),
               ),

@@ -13,6 +13,7 @@ import '../../../subjects/presentation/screens/subject_topics_screen.dart';
 import '../../../profile/presentation/screens/profile_screen.dart';
 import '../../../reports/presentation/widgets/admin_reports_card.dart';
 import '../../../../core/widgets/app_toast.dart';
+import '../../../subjects/presentation/screens/subjects_screen.dart';
 
 
 class _HomePalette {
@@ -183,12 +184,18 @@ class HomeScreen extends StatelessWidget {
                     // ─── Your Subjects Title ───
 
                     _buildSectionHeader(
-                      title: 'Your Subjects',
+                      title: 'Your Banks',
                       actionText: 'View All',
                       isDark: isDark,
                       isTablet: isTablet,
+                      // All banks open as their own page (the book tab now
+                      // holds theory courses).
                       onActionTap: () {
-                        provider.setCurrentTab(0);
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const SubjectsScreen()),
+                        );
                       },
                     ),
                     SizedBox(height: isTablet ? 12 : 8),

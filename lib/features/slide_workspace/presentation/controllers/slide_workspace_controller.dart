@@ -450,6 +450,61 @@ class SlideWorkspaceController extends ChangeNotifier {
       // A cold start can happen before the persistent cache is initialized.
     }
     unawaited(_loadSavedToolWidths());
+    unawaited(_loadSavedLaserSize());
+  }
+
+  // ── Laser size ──────────────────────────────────────────────────────────────
+  // One size for the laser dot and trail, picked with -/+ and kept on the
+  // device. 1.0 is the original size; it is also stored in recorded laser
+  // events so students see the size the lecturer used.
+  static const List<double> laserSizeLevels = [
+    0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0,
+  ];
+  static const String _laserSizeKey = 'workspace_laser_size';
+  static double? _savedLaserSize;
+  double laserSize = _savedLaserSize ?? 1.0;
+
+  Future<void> _loadSavedLaserSize() async {
+    if (_savedLaserSize != null) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getDouble(_laserSizeKey);
+      if (saved == null || _disposed) return;
+      _savedLaserSize = saved;
+      if (saved != laserSize) {
+        laserSize = saved;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  int get _laserLevelIndex {
+    var best = 0;
+    for (var i = 1; i < laserSizeLevels.length; i++) {
+      if ((laserSizeLevels[i] - laserSize).abs() <
+          (laserSizeLevels[best] - laserSize).abs()) {
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  bool get canShrinkLaser => _laserLevelIndex > 0;
+  bool get canGrowLaser => _laserLevelIndex < laserSizeLevels.length - 1;
+
+  void shrinkLaser() => _setLaserLevel(_laserLevelIndex - 1);
+  void growLaser() => _setLaserLevel(_laserLevelIndex + 1);
+
+  void _setLaserLevel(int index) {
+    final value =
+        laserSizeLevels[index.clamp(0, laserSizeLevels.length - 1)];
+    if (value == laserSize) return;
+    laserSize = value;
+    _savedLaserSize = value;
+    unawaited(SharedPreferences.getInstance()
+        .then((prefs) => prefs.setDouble(_laserSizeKey, value))
+        .catchError((_) => false));
+    notifyListeners();
   }
 
   // ── Saved stroke widths ─────────────────────────────────────────────────────

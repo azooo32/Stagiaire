@@ -7,7 +7,11 @@ import '../../../../core/providers/app_provider.dart';
 import '../../../../core/theme/colors.dart';
 
 class ProgressScreen extends StatefulWidget {
-  const ProgressScreen({super.key});
+  /// Opened from a subject's topics screen: analysis of this subject only
+  /// (no subject picker, back button pops the route).
+  final String? subjectName;
+
+  const ProgressScreen({super.key, this.subjectName});
 
   @override
   State<ProgressScreen> createState() => _ProgressScreenState();
@@ -27,7 +31,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
     final provider = context.watch<AppProvider>();
     final isDark = provider.isDarkTheme;
     final palette = _Palette(isDark);
-    final subject = provider.selectedSubject ??
+    final fixedSubject = widget.subjectName;
+    final subject = fixedSubject ??
+        provider.selectedSubject ??
         (provider.subjects.isNotEmpty
             ? provider.subjects.first.name
             : 'Internal Medicine');
@@ -53,7 +59,9 @@ class _ProgressScreenState extends State<ProgressScreen> {
               backgroundColor: palette.deep,
               leading: IconButton(
                 icon: const Icon(Icons.arrow_back_rounded, color: Colors.white),
-                onPressed: () => provider.setCurrentTab(2),
+                onPressed: () => fixedSubject != null
+                    ? Navigator.of(context).maybePop()
+                    : provider.setCurrentTab(2),
               ),
               titleSpacing: 0,
               title: const Column(
@@ -104,7 +112,8 @@ class _ProgressScreenState extends State<ProgressScreen> {
                       ...provider.filteredSubjects.map((e) => e.name),
                       subject,
                     }.toList(),
-                    onSelected: provider.selectSubject,
+                    onSelected:
+                        fixedSubject != null ? null : provider.selectSubject,
                     compactOnHeader: true,
                   ),
                 ),
@@ -119,7 +128,14 @@ class _ProgressScreenState extends State<ProgressScreen> {
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 1040),
                   child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 14, 18, 104),
+                // 104 leaves room for the bottom nav bar; a pushed route has none.
+                padding: EdgeInsets.fromLTRB(
+                    18,
+                    14,
+                    18,
+                    fixedSubject != null
+                        ? 24 + MediaQuery.of(context).padding.bottom
+                        : 104),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -227,7 +243,8 @@ class _SubjectPicker extends StatelessWidget {
   final _Palette palette;
   final String subject;
   final List<String> subjects;
-  final ValueChanged<String> onSelected;
+  // Null = subject fixed (opened from a subject page): no dropdown.
+  final ValueChanged<String>? onSelected;
   final bool compactOnHeader;
   const _SubjectPicker(
       {required this.palette,
@@ -262,17 +279,18 @@ class _SubjectPicker extends StatelessWidget {
                       color: compactOnHeader ? Colors.white : palette.text,
                       fontSize: 15,
                       fontWeight: FontWeight.w900))),
-          PopupMenuButton<String>(
-            color: palette.card2,
-            icon: Icon(Icons.keyboard_arrow_down_rounded,
-                color: compactOnHeader ? Colors.white : palette.text),
-            onSelected: onSelected,
-            itemBuilder: (_) => subjects
-                .map((s) => PopupMenuItem(
-                    value: s,
-                    child: Text(s, style: TextStyle(color: palette.text))))
-                .toList(),
-          ),
+          if (onSelected != null)
+            PopupMenuButton<String>(
+              color: palette.card2,
+              icon: Icon(Icons.keyboard_arrow_down_rounded,
+                  color: compactOnHeader ? Colors.white : palette.text),
+              onSelected: onSelected,
+              itemBuilder: (_) => subjects
+                  .map((s) => PopupMenuItem(
+                      value: s,
+                      child: Text(s, style: TextStyle(color: palette.text))))
+                  .toList(),
+            ),
         ]),
       );
 }

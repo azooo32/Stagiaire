@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 
-import '../../../core/services/pdf_storage_service.dart';
+export '../data/course_downloads.dart' show CourseDownload, CourseDownloads;
+
 import '../../slide_workspace/domain/entities/slide_workspace_models.dart';
 import '../../slide_workspace/presentation/screens/pdf_workspace_screen.dart';
+import '../data/course_downloads.dart';
 import '../data/course_file_cache.dart';
 import '../data/course_storage.dart';
 import '../domain/course_models.dart';
@@ -23,42 +24,97 @@ import '../domain/course_models.dart';
 class CoursePdfOpener {
   CoursePdfOpener._();
 
-  static Future<void> open(
+  static final Map<String, HttpClient> _clients = {};
+
+  static Future<File> _localFile(CourseItem item) =>
+      CourseDownloads.localFile(item.slideId);
+
+  /// The lecture is on the phone, complete, and the lecturer's latest file.
+  static Future<bool> isDownloaded(CourseItem item) async {
+    if (item.pdfPath.isEmpty) return false;
+    final local = await _localFile(item);
+    final marker = File('${local.path}.path');
+    return await local.exists() &&
+        await marker.exists() &&
+        (await marker.readAsString()).trim() == item.pdfPath &&
+        await CourseDownloads.isPdfFile(local);
+  }
+
+  /// Downloads the lecture, reporting the bytes as they arrive. False on
+  /// failure or when [cancel] was called.
+  static Future<bool> download(
+    CourseItem item, {
+    void Function(CourseDownload progress)? onProgress,
+  }) async {
+    if (item.pdfPath.isEmpty || item.stationId.isEmpty) return false;
+    final local = await _localFile(item);
+    final marker = File('${local.path}.path');
+    await CourseDownloads.clearStaleCopy(item.slideId);
+
+    final tmp = File('${local.path}.tmp');
+    final client = HttpClient();
+    _clients[item.id] = client;
+    try {
+      final url = await CourseStorage.resolveReadUrl(item.pdfPath);
+      final req = await client.getUrl(Uri.parse(url));
+      final res = await req.close();
+      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
+      final total = res.contentLength > 0 ? res.contentLength : 0;
+      onProgress?.call(CourseDownload(0, total));
+      final sink = tmp.openWrite();
+      var received = 0;
+      var lastReport = 0;
+      try {
+        await for (final chunk in res) {
+          sink.add(chunk);
+          received += chunk.length;
+          // About every 64 KB: smooth, without rebuilding on every packet.
+          if (received - lastReport >= 64 * 1024) {
+            lastReport = received;
+            onProgress?.call(CourseDownload(received, total));
+          }
+        }
+      } finally {
+        await sink.close();
+      }
+      onProgress?.call(CourseDownload(received, total));
+      if (!await CourseDownloads.isPdfFile(tmp)) {
+        throw const FormatException('not a PDF');
+      }
+      if (await local.exists()) await local.delete();
+      await tmp.rename(local.path);
+      await marker.writeAsString(item.pdfPath);
+      return true;
+    } catch (e) {
+      debugPrint('[CoursePdfOpener] download failed: $e');
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      return false;
+    } finally {
+      _clients.remove(item.id);
+      client.close(force: true);
+    }
+  }
+
+  /// Stops a running download of [item] (its [download] returns false).
+  static void cancel(CourseItem item) =>
+      _clients.remove(item.id)?.close(force: true);
+
+  static bool isDownloading(CourseItem item) => _clients.containsKey(item.id);
+
+  /// Opens a lecture that is already on the phone.
+  static Future<void> openDownloaded(
     BuildContext context, {
     required CourseItem item,
     bool canManageLectures = false,
-    List<PdfPracticeLink> practiceLinks = const [],
-    void Function(PdfPracticeLink link)? onPracticeLink,
+    Widget Function(
+            BuildContext context, double pageWidth, double viewportHeight)?
+        trailingBuilder,
   }) async {
-    if (item.pdfPath.isEmpty || item.stationId.isEmpty) {
-      _snack(context, 'ملف المحاضرة غير متوفر');
-      return;
-    }
-
-    final dir = await PdfStorageService.getPdfCacheDirectory();
-    final local = File('${dir.path}/${item.slideId}.pdf');
-    final marker = File('${local.path}.path');
-
-    final fresh = await local.exists() &&
-        await marker.exists() &&
-        (await marker.readAsString()).trim() == item.pdfPath &&
-        await _looksLikePdf(local);
-
-    if (!fresh) {
-      await _clearStaleCopy(item.slideId, local, marker);
-      if (!context.mounted) return;
-      final ok = await _downloadWithDialog(context, item, local);
-      if (!ok) {
-        if (context.mounted) {
-          _snack(context, 'تعذّر تنزيل الملف. تحقق من الاتصال وحاول مرة أخرى.');
-        }
-        return;
-      }
-      await marker.writeAsString(item.pdfPath);
-    }
+    final local = await _localFile(item);
     await CourseFileCache.register(item.slideId, item.courseId,
         freePreview: item.isFreePreview);
-
     if (!context.mounted) return;
     await Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => PdfWorkspaceScreen(
@@ -75,78 +131,68 @@ class CoursePdfOpener {
         ),
         localPdfPath: local.path,
         canManageLectures: canManageLectures,
-        practiceLinks: practiceLinks,
-        onPracticeLink: onPracticeLink,
+        trailingBuilder: trailingBuilder,
       ),
     ));
   }
 
-  static Future<bool> _looksLikePdf(File f) async {
-    try {
-      if (await f.length() < 1024) return false;
-      final raf = await f.open();
-      final head = await raf.read(5);
-      await raf.close();
-      return String.fromCharCodes(head).startsWith('%PDF');
-    } catch (_) {
-      return false;
+  /// Downloads if needed (in a small window with the circle and the MB),
+  /// then opens. Used by the lecturer's editor; the student's course page
+  /// downloads inside the lecture row instead.
+  static Future<void> open(
+    BuildContext context, {
+    required CourseItem item,
+    bool canManageLectures = false,
+    Widget Function(
+            BuildContext context, double pageWidth, double viewportHeight)?
+        trailingBuilder,
+  }) async {
+    if (item.pdfPath.isEmpty || item.stationId.isEmpty) {
+      _snack(context, 'ملف المحاضرة غير متوفر');
+      return;
     }
-  }
-
-  /// Old file and its rendered pages go; the student's notes
-  /// (saved_annotations.json) and lecture audio files stay.
-  static Future<void> _clearStaleCopy(
-      String slideId, File local, File marker) async {
-    for (final f in [local, marker, File('${local.path}.tmp')]) {
-      try {
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
-    }
-    try {
-      await PdfStorageService.clearPdfSounds(slideId);
-      final tmp = await getTemporaryDirectory();
-      final pages = Directory('${tmp.path}/pdf_pages_cache/$slideId');
-      if (await pages.exists()) {
-        for (final f in pages.listSync()) {
-          if (f is! File) continue;
-          final name = f.uri.pathSegments.last;
-          if (name == 'saved_annotations.json' || name.startsWith('lecture_')) {
-            continue;
-          }
-          try {
-            f.deleteSync();
-          } catch (_) {}
+    if (!await isDownloaded(item)) {
+      if (!context.mounted) return;
+      final ok = await _downloadWithDialog(context, item);
+      if (!ok) {
+        if (context.mounted) {
+          _snack(context, 'تعذّر تنزيل الملف. تحقق من الاتصال وحاول مرة أخرى.');
         }
+        return;
       }
-    } catch (_) {}
+    }
+    if (!context.mounted) return;
+    await openDownloaded(context,
+        item: item,
+        canManageLectures: canManageLectures,
+        trailingBuilder: trailingBuilder);
   }
 
   static Future<bool> _downloadWithDialog(
-      BuildContext context, CourseItem item, File target) async {
-    final progress = ValueNotifier<double?>(null);
-    final completer = Completer<bool>();
-
+      BuildContext context, CourseItem item) async {
+    final progress = ValueNotifier<CourseDownload>(const CourseDownload(0, 0));
     unawaited(showDialog<void>(
       context: context,
       barrierDismissible: false,
       builder: (_) => PopScope(
         canPop: false,
         child: AlertDialog(
-          content: ValueListenableBuilder<double?>(
+          content: ValueListenableBuilder<CourseDownload>(
             valueListenable: progress,
-            builder: (_, value, __) => Column(
+            builder: (_, p, __) => Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                CourseDownloadCircle(progress: p, size: 48),
+                const SizedBox(height: 14),
                 const Text(
                   'جاري تنزيل المحاضرة',
                   style: TextStyle(
                       fontFamily: 'Cairo', fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 14),
-                LinearProgressIndicator(value: value),
-                const SizedBox(height: 8),
+                const SizedBox(height: 4),
                 Text(
-                  value == null ? '' : '${(value * 100).round()}%',
+                  p.label,
+                  textDirection: TextDirection.ltr,
                   style: const TextStyle(fontFamily: 'Cairo', fontSize: 12),
                 ),
               ],
@@ -155,44 +201,67 @@ class CoursePdfOpener {
         ),
       ),
     ));
-
-    final tmp = File('${target.path}.tmp');
-    final client = HttpClient();
-    try {
-      final url = await CourseStorage.resolveReadUrl(item.pdfPath);
-      final req = await client.getUrl(Uri.parse(url));
-      final res = await req.close();
-      if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
-      final total = res.contentLength;
-      final sink = tmp.openWrite();
-      var received = 0;
-      await for (final chunk in res) {
-        sink.add(chunk);
-        received += chunk.length;
-        if (total > 0) progress.value = received / total;
-      }
-      await sink.close();
-      if (!await _looksLikePdf(tmp)) throw const FormatException('not a PDF');
-      if (await target.exists()) await target.delete();
-      await tmp.rename(target.path);
-      completer.complete(true);
-    } catch (e) {
-      debugPrint('[CoursePdfOpener] download failed: $e');
-      try {
-        if (await tmp.exists()) await tmp.delete();
-      } catch (_) {}
-      completer.complete(false);
-    } finally {
-      client.close(force: true);
-      // `progress` is not disposed: the closing dialog may still listen to it.
-      if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
-    }
-    return completer.future;
+    final ok = await download(item, onProgress: (p) => progress.value = p);
+    // `progress` is not disposed: the closing dialog may still listen to it.
+    if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
+    return ok;
   }
 
   static void _snack(BuildContext context, String text) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
       content: Text(text, style: const TextStyle(fontFamily: 'Cairo')),
     ));
+  }
+}
+
+/// The download circle: fills with the bytes received, spins while the size
+/// is still unknown. A small square in the middle means "tap to stop".
+class CourseDownloadCircle extends StatelessWidget {
+  final CourseDownload progress;
+  final double size;
+  final Color? color;
+  final bool showStop;
+  const CourseDownloadCircle({
+    super.key,
+    required this.progress,
+    this.size = 36,
+    this.color,
+    this.showStop = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = color ?? const Color(0xFF6B4EFF);
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(alignment: Alignment.center, children: [
+        SizedBox(
+          width: size,
+          height: size,
+          child: TweenAnimationBuilder<double>(
+            // Moves smoothly between two reports instead of jumping.
+            tween: Tween(end: progress.fraction ?? 0),
+            duration: const Duration(milliseconds: 250),
+            builder: (_, v, __) => CircularProgressIndicator(
+              value: progress.fraction == null ? null : v,
+              strokeWidth: size * 0.09,
+              strokeCap: StrokeCap.round,
+              backgroundColor: c.withValues(alpha: 0.18),
+              valueColor: AlwaysStoppedAnimation<Color>(c),
+            ),
+          ),
+        ),
+        if (showStop)
+          Container(
+            width: size * 0.28,
+            height: size * 0.28,
+            decoration: BoxDecoration(
+              color: c,
+              borderRadius: BorderRadius.circular(size * 0.06),
+            ),
+          ),
+      ]),
+    );
   }
 }

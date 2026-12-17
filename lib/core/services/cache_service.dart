@@ -133,4 +133,11 @@ class CacheService {
 
   String getQuestionsKey(String subject) =>
       'questions_${subject.trim().toLowerCase()}';
+
+  /// The part of a bank a student may read only through a course link.
+  /// Kept apart from [getQuestionsKey] so it never stands in for the whole
+  /// bank after the student buys it.
+  static const String linkQuestionsPrefix = 'questions_link_';
+  String getLinkQuestionsKey(String subject) =>
+      '$linkQuestionsPrefix${subject.trim().toLowerCase()}';
 }

@@ -6,6 +6,7 @@ import '../../../../core/models/question.dart';
 import '../../../../core/widgets/app_loader.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart';
 import '../../../exams/presentation/widgets/exams_tab.dart';
+import '../../../progress/presentation/screens/progress_screen.dart';
 
 class SubjectTopicsScreen extends StatefulWidget {
   final String subjectName;
@@ -679,94 +680,119 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
     );
   }
 
-  /// Equal-width control button for the questions header row.
-  Widget _ctlButton({
-    required bool isTablet,
+  // ── Header controls ─────────────────────────────────────────────────────
+  // UI/UX rules (ui-ux-pro-max, Material 3): 44dp touch targets, labels 13-14
+  // medium, icons 18, 8dp gaps, one clear mode switch, rare or destructive
+  // actions (reset, order, theme) kept in the ⋮ menu of the app bar.
+
+  static const Color _purple = Color(0xFF5B3EEF);
+
+  /// Translucent chip on the purple header: 36dp tall inside a 44dp touch
+  /// row, filling its slot of the row; white with purple text when [on].
+  Widget _headerChip({
     required IconData icon,
     required String label,
-    required VoidCallback onTap,
-    bool active = false,
-    bool accent = false,
+    bool on = false,
+    bool chevron = false,
+    Widget? trailing,
+    VoidCallback? onTap,
   }) {
-    return Expanded(child: _ctlShell(isTablet, onTap, active, accent, icon, label));
+    final fg = on ? _purple : Colors.white;
+    final chip = AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      height: 36,
+      padding: EdgeInsetsDirectional.only(start: 8, end: chevron ? 4 : 8),
+      decoration: BoxDecoration(
+        color: on ? Colors.white : Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: on ? Colors.white : Colors.white.withValues(alpha: 0.28),
+        ),
+      ),
+      // Small phones or big system text: the content shrinks, never cuts.
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 18, color: fg),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            maxLines: 1,
+            style: TextStyle(
+              fontFamily: 'Cairo',
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: fg,
+            ),
+          ),
+          if (chevron) Icon(Icons.arrow_drop_down_rounded, size: 20, color: fg),
+          if (trailing != null) ...[const SizedBox(width: 6), trailing],
+        ]),
+      ),
+    );
+    final row = SizedBox(height: 44, child: Center(child: chip));
+    if (onTap == null) return row;
+    return GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: row);
   }
 
-  Widget _ctlShell(bool isTablet, VoidCallback? onTap, bool active, bool accent,
-      IconData icon, String label,
-      {bool chevron = false}) {
-    final Color bg = active
-        ? Colors.white.withValues(alpha: 0.26)
-        : accent
-            ? const Color(0xFFA78BFA).withValues(alpha: 0.28)
-            : Colors.white.withValues(alpha: 0.13);
-    final Color border = active
-        ? Colors.white.withValues(alpha: 0.7)
-        : accent
-            ? const Color(0xFFA78BFA).withValues(alpha: 0.7)
-            : Colors.white.withValues(alpha: 0.2);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        height: isTablet ? 42 : 38,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: bg,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: border),
-        ),
-        child: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, color: Colors.white, size: isTablet ? 19 : 16),
-              const SizedBox(width: 5),
-              Text(
-                label,
-                maxLines: 1,
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: isTablet ? 13.5 : 11.5,
-                  fontWeight: FontWeight.w800,
-                  fontFamily: 'Cairo',
-                ),
-              ),
-              if (chevron) ...[
-                const SizedBox(width: 2),
-                Icon(Icons.keyboard_arrow_down_rounded,
-                    color: Colors.white, size: isTablet ? 18 : 15),
-              ],
-            ],
-          ),
-        ),
+  /// "وضع وزاري" with a small on/off switch: on = the exams page.
+  Widget _examsToggle() {
+    final on = _examsMode;
+    final track = AnimatedContainer(
+      duration: const Duration(milliseconds: 180),
+      width: 30,
+      height: 18,
+      padding: const EdgeInsets.all(2),
+      alignment:
+          on ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
+      decoration: BoxDecoration(
+        color: on ? _purple : Colors.white.withValues(alpha: 0.30),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: Container(
+        width: 14,
+        height: 14,
+        decoration:
+            const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+      ),
+    );
+    return Semantics(
+      button: true,
+      toggled: on,
+      label: 'وضع وزاري',
+      child: _headerChip(
+        icon: Icons.assignment_rounded,
+        label: 'وضع وزاري',
+        on: on,
+        trailing: track,
+        onTap: () => setState(() => _examsMode = !on),
       ),
     );
   }
 
-  Widget _viewModeButton(AppProvider provider, bool isTablet) {
+  /// "الجابتر ▾" / "الموضوع ▾": how the topics list is grouped.
+  Widget _viewModeChip(AppProvider provider) {
     PopupMenuItem<String> item(String value, IconData icon, String text) {
       final on = provider.viewMode == value;
       return PopupMenuItem<String>(
         value: value,
+        height: 44,
         child: Row(
           textDirection: TextDirection.rtl,
           children: [
             Icon(on ? Icons.check_rounded : icon,
-                size: isTablet ? 22 : 17,
+                size: 18,
                 color: on
                     ? const Color(0xFFA78BFA)
                     : (provider.isDarkTheme
                         ? AppColors.textMuted
                         : const Color(0xFF64748B))),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             Text(text,
                 style: TextStyle(
                   fontFamily: 'Cairo',
-                  fontSize: isTablet ? 14 : 12,
-                  fontWeight: FontWeight.bold,
+                  fontSize: 14,
+                  fontWeight: on ? FontWeight.w700 : FontWeight.w500,
                   color: provider.isDarkTheme
                       ? AppColors.text
                       : const Color(0xFF1E1E50),
@@ -777,104 +803,65 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
     }
 
     final chapter = provider.viewMode == 'chapter';
-    return Expanded(
-      child: PopupMenuButton<String>(
-        initialValue: provider.viewMode,
-        onSelected: provider.setViewMode,
-        offset: const Offset(0, 40),
-        color: provider.isDarkTheme ? AppColors.surface2 : Colors.white,
-        elevation: 10,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(
-            color: provider.isDarkTheme
-                ? const Color(0xFFA78BFA).withValues(alpha: 0.26)
-                : const Color(0xFFE2E8F0),
-          ),
-        ),
-        itemBuilder: (_) => [
-          item('chapter', Icons.folder_rounded, 'حسب الجابتر'),
-          item('topic', Icons.layers_rounded, 'حسب الموضوع'),
-        ],
-        child: _ctlShell(
-          isTablet,
-          null,
-          false,
-          false,
-          chapter ? Icons.folder_rounded : Icons.layers_rounded,
-          chapter ? 'الجابتر' : 'الموضوع',
-          chevron: true,
-        ),
+    return PopupMenuButton<String>(
+      tooltip: 'طريقة العرض',
+      initialValue: provider.viewMode,
+      onSelected: provider.setViewMode,
+      position: PopupMenuPosition.under,
+      color: provider.isDarkTheme ? AppColors.surface2 : Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      itemBuilder: (_) => [
+        item('chapter', Icons.folder_rounded, 'حسب الجابتر'),
+        item('topic', Icons.layers_rounded, 'حسب الموضوع'),
+      ],
+      child: _headerChip(
+        icon: chapter ? Icons.folder_rounded : Icons.layers_rounded,
+        label: chapter ? 'الجابتر' : 'الموضوع',
+        chevron: true,
       ),
     );
   }
 
-  /// One switch under the app bar: "وضع وزاري" on = exams page, off = questions.
-  Widget _modeToggle(AppProvider provider, bool isTablet) {
+  /// Under the app bar, one row: "الحلول", "وضع وزاري" (on/off) in the
+  /// middle, then the grouping menu. On the exams page the two side
+  /// buttons do nothing, so they fade out and the switch stays in place.
+  Widget _headerControls(AppProvider provider, bool isTablet) {
+    Widget side(Widget child) => IgnorePointer(
+          ignoring: _examsMode,
+          child: AnimatedOpacity(
+            duration: const Duration(milliseconds: 180),
+            opacity: _examsMode ? 0 : 1,
+            child: child,
+          ),
+        );
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 16, 10),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: Center(
         child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: isTablet ? 520 : double.infinity),
-          child: _modeToggleBody(isTablet),
+          constraints:
+              BoxConstraints(maxWidth: isTablet ? 560 : double.infinity),
+          child: Row(children: [
+            Expanded(
+              flex: 9,
+              child: side(_headerChip(
+                icon: provider.isAnswersRevealed
+                    ? Icons.visibility_rounded
+                    : Icons.visibility_off_outlined,
+                label: 'الحلول',
+                on: provider.isAnswersRevealed,
+                onTap: () {
+                  provider.toggleAnswersRevealed(!provider.isAnswersRevealed);
+                  setState(() {});
+                },
+              )),
+            ),
+            const SizedBox(width: 8),
+            Expanded(flex: 14, child: _examsToggle()),
+            const SizedBox(width: 8),
+            Expanded(flex: 11, child: side(_viewModeChip(provider))),
+          ]),
         ),
       ),
-    );
-  }
-
-  Widget _modeToggleBody(bool isTablet) {
-    final on = _examsMode;
-    return Semantics(
-            button: true,
-            toggled: on,
-            label: 'وضع وزاري',
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() => _examsMode = !on),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                curve: Curves.easeOutCubic,
-                height: isTablet ? 46 : 42,
-                padding: const EdgeInsets.symmetric(horizontal: 14),
-                decoration: BoxDecoration(
-                  color: on ? Colors.white : Colors.white.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(13),
-                  border: Border.all(
-                    color: on ? Colors.white : Colors.white.withValues(alpha: 0.28),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.assignment_rounded,
-                        size: isTablet ? 21 : 19,
-                        color: on ? const Color(0xFF5B3EEF) : Colors.white),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'وضع وزاري',
-                        style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontWeight: FontWeight.w800,
-                          fontSize: isTablet ? 15 : 14,
-                          color: on ? const Color(0xFF5B3EEF) : Colors.white,
-                        ),
-                      ),
-                    ),
-                    IgnorePointer(
-                      child: Switch(
-                        value: on,
-                        onChanged: (_) {},
-                        activeThumbColor: const Color(0xFF5B3EEF),
-                        inactiveTrackColor: Colors.white.withValues(alpha: 0.25),
-                        inactiveThumbColor: Colors.white,
-                        trackOutlineColor:
-                            WidgetStateProperty.all(Colors.transparent),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
     );
   }
 
@@ -955,19 +942,13 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
       backgroundColor: provider.isDarkTheme
           ? AppColors.bg
           : const Color(0xFF5B3EEF), // Purple background to match header
+      // The app bar is see-through: one gradient (the body's) runs behind
+      // it and the controls, with no seam between them.
+      extendBodyBehindAppBar: true,
       appBar: AppBar(
-        flexibleSpace: Container(
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              colors: provider.isDarkTheme
-                  ? const [Color(0xFF6047D6), Color(0xFF4930B6)]
-                  : const [Color(0xFF7B5EFF), Color(0xFF5B3EEF)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-            ),
-          ),
-        ),
         backgroundColor: Colors.transparent,
+        surfaceTintColor: Colors.transparent,
+        scrolledUnderElevation: 0,
         elevation: 0,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new,
@@ -1089,18 +1070,71 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
           ),
         ),
         actions: [
+          // Reset this subject's progress (asks first). Questions page only.
+          if (!_examsMode)
+            IconButton(
+              tooltip: 'إعادة تعيين التقدّم',
+              icon: const Icon(Icons.restart_alt_rounded,
+                  color: Colors.white, size: 24),
+              onPressed: () => _showResetProgressDialog(topicsGroup, provider),
+            ),
+          // Analysis (moved here from the bottom nav bar), order (admins),
+          // theme.
           Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: IconButton(
-              tooltip: provider.isDarkTheme ? 'الوضع النهاري' : 'الوضع الليلي',
-              icon: Icon(
-                provider.isDarkTheme
-                    ? Icons.light_mode_outlined
-                    : Icons.dark_mode_outlined,
-                color: Colors.white,
-                size: 22,
-              ),
-              onPressed: () => provider.toggleTheme(),
+            padding: const EdgeInsets.only(right: 4),
+            child: PopupMenuButton<String>(
+              tooltip: 'المزيد',
+              icon: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 24),
+              position: PopupMenuPosition.under,
+              color: provider.isDarkTheme ? AppColors.surface2 : Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+              onSelected: (v) {
+                switch (v) {
+                  case 'analysis':
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            ProgressScreen(subjectName: widget.subjectName),
+                      ),
+                    );
+                  case 'order':
+                    _showReorderDialog(topicsGroup, provider);
+                  case 'theme':
+                    provider.toggleTheme();
+                }
+              },
+              itemBuilder: (_) {
+                final ink = provider.isDarkTheme ? AppColors.text : const Color(0xFF1E1E50);
+                PopupMenuItem<String> item(String v, IconData icon, String text,
+                        {Color? color}) =>
+                    PopupMenuItem<String>(
+                      value: v,
+                      height: 44,
+                      child: Row(textDirection: TextDirection.rtl, children: [
+                        Icon(icon, size: 20, color: color ?? ink),
+                        const SizedBox(width: 10),
+                        Text(text,
+                            style: TextStyle(
+                                fontFamily: 'Cairo',
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: color ?? ink)),
+                      ]),
+                    );
+                return [
+                  item('analysis', Icons.leaderboard_rounded, 'تحليل الأداء'),
+                  if (!_examsMode && provider.isAdminOrOwner)
+                    item('order', Icons.swap_vert_rounded, 'ترتيب المواضيع'),
+                  item(
+                    'theme',
+                    provider.isDarkTheme
+                        ? Icons.light_mode_outlined
+                        : Icons.dark_mode_outlined,
+                    provider.isDarkTheme ? 'الوضع النهاري' : 'الوضع الليلي',
+                  ),
+                ];
+              },
             ),
           ),
         ],
@@ -1115,65 +1149,12 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
             end: Alignment.bottomRight,
           ),
         ),
-        child: Column(
+        child: SafeArea(
+          bottom: false,
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Tablet + questions page: toggle and controls share ONE row.
-            if (!(isTablet && !_examsMode)) _modeToggle(provider, isTablet),
-            // Reset / order / solutions / view-mode: questions page only.
-            // One tidy row of equal-width buttons that always fits the screen.
-            if (!_examsMode)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(
-                        maxWidth: isTablet ? 900 : double.infinity),
-                    child: Row(
-                      children: [
-                        if (isTablet) ...[
-                          Expanded(flex: 2, child: _modeToggleBody(isTablet)),
-                          const SizedBox(width: 6),
-                        ],
-                        _ctlButton(
-                          isTablet: isTablet,
-                          icon: Icons.refresh_rounded,
-                          label: 'إعادة التعيين',
-                          onTap: () =>
-                              _showResetProgressDialog(topicsGroup, provider),
-                        ),
-                        if (provider.isAdminOrOwner) ...[
-                          const SizedBox(width: 6),
-                          _ctlButton(
-                            isTablet: isTablet,
-                            icon: Icons.swap_vert_rounded,
-                            label: 'الترتيب',
-                            accent: true,
-                            onTap: () =>
-                                _showReorderDialog(topicsGroup, provider),
-                          ),
-                        ],
-                        const SizedBox(width: 6),
-                        _ctlButton(
-                          isTablet: isTablet,
-                          icon: provider.isAnswersRevealed
-                              ? Icons.visibility_rounded
-                              : Icons.visibility_off_outlined,
-                          label: 'الحلول',
-                          active: provider.isAnswersRevealed,
-                          onTap: () {
-                            provider
-                                .toggleAnswersRevealed(!provider.isAnswersRevealed);
-                            setState(() {});
-                          },
-                        ),
-                        const SizedBox(width: 6),
-                        _viewModeButton(provider, isTablet),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
+            _headerControls(provider, isTablet),
 
             // Curved Content Container
             Expanded(
@@ -1975,6 +1956,7 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

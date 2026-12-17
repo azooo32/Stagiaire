@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
 class PdfLectureRecordingBar extends StatelessWidget {
+  /// Approximate width of the [dense] bar, used by the header to decide
+  /// whether the drawing options still fit beside it.
+  static const double denseWidth = 300;
+
   final Duration elapsed;
   final bool isPaused;
   final int pageNumber;
@@ -8,6 +12,10 @@ class PdfLectureRecordingBar extends StatelessWidget {
   final VoidCallback onFinish;
   final VoidCallback onCancel;
   final bool isSaving;
+
+  /// Compact variant shown inside the workspace header (tablets): no outer
+  /// margin, tighter padding and a lighter shadow.
+  final bool dense;
 
   const PdfLectureRecordingBar({
     super.key,
@@ -18,6 +26,7 @@ class PdfLectureRecordingBar extends StatelessWidget {
     required this.onFinish,
     required this.onCancel,
     this.isSaving = false,
+    this.dense = false,
   });
 
   String _formatDuration(Duration d) {
@@ -31,8 +40,12 @@ class PdfLectureRecordingBar extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+        margin: dense
+            ? EdgeInsets.zero
+            : const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        padding: dense
+            ? const EdgeInsets.symmetric(horizontal: 10, vertical: 3)
+            : const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
           color: const Color(0xFF1E1B2E).withValues(alpha: 0.95),
           borderRadius: BorderRadius.circular(30),
@@ -40,19 +53,27 @@ class PdfLectureRecordingBar extends StatelessWidget {
             color: const Color(0xFFFF3B30).withValues(alpha: 0.4),
             width: 1.5,
           ),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x55FF3B30),
-              blurRadius: 16,
-              spreadRadius: 1,
-              offset: Offset(0, 4),
-            ),
-            BoxShadow(
-              color: Colors.black54,
-              blurRadius: 12,
-              offset: Offset(0, 4),
-            ),
-          ],
+          boxShadow: dense
+              ? const [
+                  BoxShadow(
+                    color: Color(0x33FF3B30),
+                    blurRadius: 8,
+                    offset: Offset(0, 2),
+                  ),
+                ]
+              : const [
+                  BoxShadow(
+                    color: Color(0x55FF3B30),
+                    blurRadius: 16,
+                    spreadRadius: 1,
+                    offset: Offset(0, 4),
+                  ),
+                  BoxShadow(
+                    color: Colors.black54,
+                    blurRadius: 12,
+                    offset: Offset(0, 4),
+                  ),
+                ],
         ),
         child: Directionality(
           textDirection: TextDirection.rtl,
@@ -113,7 +134,7 @@ class PdfLectureRecordingBar extends StatelessWidget {
                 ),
               ),
 
-              const SizedBox(width: 14),
+              SizedBox(width: dense ? 8 : 14),
 
               // 4. Pause / Resume Button
               IconButton(
@@ -152,6 +173,9 @@ class PdfLectureRecordingBar extends StatelessWidget {
                     elevation: 0,
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                     minimumSize: const Size(0, 30),
+                    tapTargetSize: dense
+                        ? MaterialTapTargetSize.shrinkWrap
+                        : null,
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
                   ),
                   icon: const Icon(Icons.check_rounded, size: 16),

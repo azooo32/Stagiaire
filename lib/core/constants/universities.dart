@@ -45,3 +45,9 @@ const List<String> kStages = [
   'طبيب أخصائي',
   'طبيب استشاري',
 ];
+
+/// Specialties of theory courses (courses.specialty). Only medicine today;
+/// add a name here when the platform opens another college type.
+const List<String> kSpecialties = [
+  'طب',
+];

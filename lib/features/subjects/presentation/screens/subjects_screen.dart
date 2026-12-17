@@ -7,10 +7,11 @@ import '../../../../core/models/subject.dart';
 import '../../../../core/providers/app_provider.dart';
 import '../../../../core/theme/colors.dart';
 import '../../../../core/widgets/app_loader.dart';
+import '../../../../core/widgets/app_tab_header.dart';
 import 'subject_topics_screen.dart';
-import '../../../courses/presentation/screens/my_courses_screen.dart';
-import '../../../courses/presentation/widgets/courses_tab_view.dart';
 
+/// All question banks of the student's stage and university. Opened from
+/// "View All" on the home page (the book tab now holds theory courses).
 class SubjectsScreen extends StatelessWidget {
   const SubjectsScreen({super.key});
 
@@ -35,54 +36,21 @@ class SubjectsScreen extends StatelessWidget {
 
     return Scaffold(
       backgroundColor: pageColor,
-      appBar: AppBar(
-        toolbarHeight: 68,
-        flexibleSpace: ClipRRect(
-          borderRadius: const BorderRadius.only(
-            bottomLeft: Radius.circular(26),
-            bottomRight: Radius.circular(26),
-          ),
-          child: Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                colors: provider.isDarkTheme
-                    ? const [Color(0xFF6047D6), Color(0xFF4930B6)]
-                    : const [Color(0xFF7B5EFF), Color(0xFF5B3EEF)],
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+      // Same header as the other tabs (height, title size, corners).
+      body: Column(children: [
+        AppTabHeader(
+          dark: provider.isDarkTheme,
+          title: AppTabHeader.titleText('medical subjects'),
+          start: [
+            if (Navigator.of(context).canPop())
+              IconButton(
+                tooltip: 'رجوع',
+                icon: const Icon(Icons.arrow_back, color: Colors.white),
+                onPressed: () => Navigator.of(context).pop(),
               ),
-            ),
-          ),
-        ),
-        backgroundColor: Colors.transparent,
-        surfaceTintColor: Colors.transparent,
-        shadowColor: Colors.transparent,
-        elevation: 0,
-        automaticallyImplyLeading: false,
-        centerTitle: true,
-        title: const Text(
-          'medical subjects',
-          style: TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.w800,
-            fontSize: 18,
-            fontFamily: 'Cairo',
-          ),
-        ),
-        actions: [
-          // Theory courses: lecturers manage their courses here (phase 2).
-          if (provider.isLecturer || provider.isOwner)
+          ],
+          end: [
             IconButton(
-              tooltip: 'كورساتي',
-              icon: const Icon(Icons.school_outlined,
-                  color: Colors.white, size: 23),
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute(builder: (_) => const MyCoursesScreen()),
-              ),
-            ),
-          Padding(
-            padding: const EdgeInsets.only(right: 10),
-            child: IconButton(
               tooltip: provider.isDarkTheme ? 'الوضع الفاتح' : 'الوضع الداكن',
               icon: Icon(
                 provider.isDarkTheme
@@ -93,78 +61,76 @@ class SubjectsScreen extends StatelessWidget {
               ),
               onPressed: provider.toggleTheme,
             ),
-          ),
-        ],
-      ),
-      // Banks grid, with a "بنوك الأسئلة / الكورسات" switch above it once the
-      // user can see at least one theory course.
-      body: SubjectsCoursesSwitch(
-        banks: provider.isLoading
-            ? const Center(child: LogoSpinner())
-            : RefreshIndicator(
-                color: const Color(0xFF6B4EFF),
-                backgroundColor:
-                    provider.isDarkTheme ? AppColors.surface : Colors.white,
-                displacement: 20,
-                onRefresh: () => provider.refreshSubjects(),
-                child: Builder(
-                  builder: (context) {
-                    final displaySubjects = provider.filteredSubjects;
+          ],
+        ),
+        Expanded(
+          child: provider.isLoading
+              ? const Center(child: LogoSpinner())
+              : RefreshIndicator(
+                  color: const Color(0xFF6B4EFF),
+                  backgroundColor:
+                      provider.isDarkTheme ? AppColors.surface : Colors.white,
+                  displacement: 20,
+                  onRefresh: () => provider.refreshSubjects(),
+                  child: Builder(
+                    builder: (context) {
+                      final displaySubjects = provider.filteredSubjects;
 
-                    if (displaySubjects.isEmpty) {
-                      return ListView(
-                        physics: const AlwaysScrollableScrollPhysics(
-                            parent: BouncingScrollPhysics()),
-                        children: const [
-                          SizedBox(height: 120),
-                          Center(
-                            child: Text(
-                              'لا توجد مواد دراسية متاحة حالياً',
-                              style:
-                                  TextStyle(fontFamily: 'Cairo', fontSize: 16),
+                      if (displaySubjects.isEmpty) {
+                        return ListView(
+                          physics: const AlwaysScrollableScrollPhysics(
+                              parent: BouncingScrollPhysics()),
+                          children: const [
+                            SizedBox(height: 120),
+                            Center(
+                              child: Text(
+                                'لا توجد مواد دراسية متاحة حالياً',
+                                style: TextStyle(
+                                    fontFamily: 'Cairo', fontSize: 16),
+                              ),
                             ),
-                          ),
-                        ],
-                      );
-                    }
+                          ],
+                        );
+                      }
 
-                    return Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 1040),
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                          child: GridView.builder(
-                            padding: const EdgeInsets.only(bottom: 90),
-                            physics: const AlwaysScrollableScrollPhysics(
-                                parent: BouncingScrollPhysics()),
-                            gridDelegate:
-                                const SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 250,
-                              crossAxisSpacing: 12,
-                              mainAxisSpacing: 12,
-                              childAspectRatio: 1.08,
+                      return Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 1040),
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
+                            child: GridView.builder(
+                              padding: const EdgeInsets.only(bottom: 90),
+                              physics: const AlwaysScrollableScrollPhysics(
+                                  parent: BouncingScrollPhysics()),
+                              gridDelegate:
+                                  const SliverGridDelegateWithMaxCrossAxisExtent(
+                                maxCrossAxisExtent: 250,
+                                crossAxisSpacing: 12,
+                                mainAxisSpacing: 12,
+                                childAspectRatio: 1.08,
+                              ),
+                              itemCount: displaySubjects.length,
+                              itemBuilder: (context, index) {
+                                final subject = displaySubjects[index];
+                                final icon = iconMapping[subject.name] ??
+                                    FontAwesomeIcons.bookMedical;
+                                return _buildSubjectCard(
+                                  context,
+                                  subject,
+                                  icon,
+                                  const Color(0xFF6B4EFF),
+                                  provider,
+                                );
+                              },
                             ),
-                            itemCount: displaySubjects.length,
-                            itemBuilder: (context, index) {
-                              final subject = displaySubjects[index];
-                              final icon = iconMapping[subject.name] ??
-                                  FontAwesomeIcons.bookMedical;
-                              return _buildSubjectCard(
-                                context,
-                                subject,
-                                icon,
-                                const Color(0xFF6B4EFF),
-                                provider,
-                              );
-                            },
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
-              ),
-      ),
+        ),
+      ]),
     );
   }
 

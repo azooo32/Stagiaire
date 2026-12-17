@@ -1,7 +1,7 @@
 name: flutter_app
 description: Stagiaire Quiz Bank Flutter Application
 publish_to: 'none'
-version: 1.0.6+84
+version: 1.0.7+85
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -29,6 +29,7 @@ dependencies:
   open_filex: ^4.5.0
   flutter_native_splash: ^2.4.0
   image_picker: ^1.2.3
+  image: ^4.9.1
   crop_your_image: ^2.0.0
   screen_protector: ^1.5.1
   package_info_plus: ^8.0.0
@@ -39,6 +40,7 @@ dependencies:
   google_sign_in: ^7.2.0
   sign_in_with_apple: ^8.2.0
   webview_flutter: ^4.14.1
+  background_downloader: ^9.5.9
 
 dev_dependencies:
   flutter_test:

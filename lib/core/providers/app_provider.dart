@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart'
-    show kIsWeb, defaultTargetPlatform, TargetPlatform;
+    show kIsWeb, defaultTargetPlatform, TargetPlatform, setEquals;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/subject.dart';
@@ -1863,13 +1863,33 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// Unlocked only through a course link (part of the bank, not all of it).
-  /// Its questions are never cached on the device: the server returns just
-  /// the linked part, and a cache would hide the rest after a full purchase.
+  /// Its questions (just the linked part) are kept under their own key
+  /// ([CacheService.getLinkQuestionsKey]), never under the bank's key, so
+  /// they cannot hide the rest of the bank after a full purchase.
   bool _isCourseLinkOnly(String subjectName) {
     if (isAdminOrOwner || !_hasCourseLink(subjectName)) return false;
     final subject = _subjects.where(
         (s) => s.name.toLowerCase().trim() == subjectName.toLowerCase().trim());
     return subject.isEmpty || !_unlockedSubjectIds.contains(subject.first.id);
+  }
+
+  /// Where a subject's questions are kept on the phone.
+  String _questionsCacheKey(String subjectName) =>
+      _isCourseLinkOnly(subjectName)
+          ? _cache.getLinkQuestionsKey(subjectName)
+          : _cache.getQuestionsKey(subjectName);
+
+  /// Linked parts kept on the phone go when the course links changed
+  /// ([all]: other links, sign-out), and for subjects no longer open only
+  /// through a link (full bank bought, course access lost).
+  Future<void> _pruneLinkQuestionCaches({bool all = false}) async {
+    final keys = _cache.keys
+        .where((k) => k.startsWith(CacheService.linkQuestionsPrefix))
+        .toList();
+    for (final key in keys) {
+      final name = key.substring(CacheService.linkQuestionsPrefix.length);
+      if (all || !_isCourseLinkOnly(name)) await _cache.invalidateCache(key);
+    }
   }
 
   bool isSubjectUnlocked(int id) {
@@ -1918,10 +1938,14 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
     // Course bank links: their own request, so a failure here never blocks
     // the normal subscriptions below.
+    var linksChanged = false;
     try {
       final keys = await _supabase.client.rpc('my_course_bank_keys');
       _courseBankKeys =
           (keys as List? ?? const []).map((k) => k.toString()).toSet();
+      final before = _cache.getCacheAllowExpired(_courseBankKeysCacheKey);
+      linksChanged = before is! List ||
+          !setEquals(before.map((k) => k.toString()).toSet(), _courseBankKeys);
       await _cache.setCache(_courseBankKeysCacheKey, _courseBankKeys.toList(),
           const Duration(days: 7));
     } catch (e) {
@@ -1955,6 +1979,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
           _unlockedSubjectIds.toList(), const Duration(days: 7));
       await _cache.setCache(CacheService.keyUnlockedClinicalSubjects,
           _unlockedClinicalSubjectIds.toList(), const Duration(days: 7));
+      await _pruneLinkQuestionCaches(all: linksChanged);
 
       notifyListeners();
     } catch (e) {
@@ -2428,11 +2453,10 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
     _isQuestionsLoading = true;
     notifyListeners();
 
-    final cacheKey = _cache.getQuestionsKey(subjectName);
-    final linkOnly = _isCourseLinkOnly(subjectName);
-    final cachedQs = linkOnly
-        ? null
-        : (_cache.getCache(cacheKey) ?? _cache.getCacheAllowExpired(cacheKey));
+    // A bank open only through a course link is kept under its own key.
+    final cacheKey = _questionsCacheKey(subjectName);
+    final cachedQs =
+        _cache.getCache(cacheKey) ?? _cache.getCacheAllowExpired(cacheKey);
 
     if (cachedQs is List && cachedQs.isNotEmpty) {
       await _applyQuestionsForSubject(
@@ -2447,14 +2471,12 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       final rawQuestions = await _supabase
           .getQuestions(subjectName)
           .timeout(const Duration(seconds: 60));
-      if (!linkOnly) {
-        await _cache.setCache(
-            cacheKey, rawQuestions, CacheService.questionsLifespan);
-      }
+      await _cache.setCache(
+          cacheKey, rawQuestions, CacheService.questionsLifespan);
       await _applyQuestionsForSubject(subjectName, rawQuestions);
     } catch (e) {
       print('Error loading questions for $subjectName: $e');
-      final fallbackQs = linkOnly ? null : _cache.getCacheAllowExpired(cacheKey);
+      final fallbackQs = _cache.getCacheAllowExpired(cacheKey);
       if (fallbackQs is List && fallbackQs.isNotEmpty) {
         await _applyQuestionsForSubject(
             subjectName, List<Map<String, dynamic>>.from(fallbackQs));
@@ -2535,7 +2557,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// تحديث فوري لأسئلة ومواضيع مادة معينة (يُستدعى من Pull-to-Refresh).
   Future<void> refreshSubjectQuestions(String subjectName) async {
-    final cacheKey = _cache.getQuestionsKey(subjectName);
+    final cacheKey = _questionsCacheKey(subjectName);
     await _refreshSubjectQuestionsCache(subjectName, cacheKey);
     await fetchTitlesOrders(subjectName);
   }
@@ -2543,7 +2565,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
   /// تحديث قوي (Hard Refresh) — يحذف الكاش الخاص بالمادة ويسحب كل الأسئلة من جديد.
   /// يُستدعى من السحب الثاني. يرمي Exception في حال غياب الإنترنت.
   Future<void> hardRefreshSubjectQuestions(String subjectName) async {
-    final cacheKey = _cache.getQuestionsKey(subjectName);
+    final cacheKey = _questionsCacheKey(subjectName);
 
     // حذف الكاش الخاص بهذه المادة فقط
     await _cache.invalidateCache(cacheKey);
@@ -3006,7 +3028,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _supabase.updateUserProgressAnswers(_userAnswers);
 
       // Save updated questions cache
-      final cacheKey = _cache.getQuestionsKey(_selectedSubject!);
+      final cacheKey = _questionsCacheKey(_selectedSubject!);
       await _cache.setCache(
           cacheKey,
           _questions.map((q) => q.toJson()).toList(),
@@ -3032,6 +3054,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _supabase.signOut();
       _courseBankKeys = {};
       await _cache.invalidateCache(_courseBankKeysCacheKey);
+      await _pruneLinkQuestionCaches(all: true);
       await CourseFileCache.purgeAll();
       _favorites = [];
       _clinicalBookmarks.clear();
@@ -3062,6 +3085,7 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
       await _supabase.deleteAccount();
       _courseBankKeys = {};
       await _cache.invalidateCache(_courseBankKeysCacheKey);
+      await _pruneLinkQuestionCaches(all: true);
       await CourseFileCache.purgeAll();
       _favorites = [];
       _clinicalBookmarks.clear();

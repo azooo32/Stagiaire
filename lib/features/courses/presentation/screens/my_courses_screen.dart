@@ -54,7 +54,8 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
     try {
       final id = await _repo.createCourse(
         title: form.title,
-        stage: form.stage,
+        stages: form.stages,
+        specialty: form.specialty,
         universities: form.universities,
         description: form.description,
       );
@@ -108,9 +109,14 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
           child: Column(children: [
             Icon(Icons.cloud_off_rounded, size: 44, color: pal.muted),
             const SizedBox(height: 12),
-            Text(_error!, textAlign: TextAlign.center, style: pal.style(14, color: pal.muted)),
+            Text(_error!,
+                textAlign: TextAlign.center,
+                style: pal.style(14, color: pal.muted)),
             const SizedBox(height: 12),
-            OutlinedButton(onPressed: _load, child: const Text('إعادة المحاولة', style: TextStyle(fontFamily: 'Cairo'))),
+            OutlinedButton(
+                onPressed: _load,
+                child: const Text('إعادة المحاولة',
+                    style: TextStyle(fontFamily: 'Cairo'))),
           ]),
         ),
       ]);
@@ -120,9 +126,11 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(32, 60, 32, 32),
           child: Column(children: [
-            Icon(Icons.school_outlined, size: 56, color: CoursePalette.primary.withValues(alpha: 0.6)),
+            Icon(Icons.school_outlined,
+                size: 56, color: CoursePalette.primary.withValues(alpha: 0.6)),
             const SizedBox(height: 14),
-            Text('لا توجد كورسات بعد', style: pal.style(17, weight: FontWeight.w800)),
+            Text('لا توجد كورسات بعد',
+                style: pal.style(17, weight: FontWeight.w800)),
             const SizedBox(height: 8),
             Text(
               'أنشئ كورساً، ثم أضف فيه فولدرات ومحاضرات PDF وسجّل شرحك عليها.',
@@ -170,13 +178,15 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: pal.style(15.5, weight: FontWeight.w800)),
                     const SizedBox(height: 2),
-                    Text('${c.stage} · ${c.itemCount} محاضرة',
-                        style: pal.style(12.5, weight: FontWeight.w600, color: pal.muted)),
+                    Text('${c.stagesLabel} · ${c.itemCount} محاضرة',
+                        style: pal.style(12.5,
+                            weight: FontWeight.w600, color: pal.muted)),
                     if (unis.isNotEmpty)
                       Text(unis,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: pal.style(12, weight: FontWeight.w500, color: pal.muted)),
+                          style: pal.style(12,
+                              weight: FontWeight.w500, color: pal.muted)),
                   ],
                 ),
               ),

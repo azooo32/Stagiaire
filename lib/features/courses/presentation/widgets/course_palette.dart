@@ -20,7 +20,12 @@ class CoursePalette {
   Color get text => dark ? AppColors.text : const Color(0xFF1E293B);
   Color get muted => dark ? AppColors.textMuted : const Color(0xFF64748B);
 
-  TextStyle style(double size, {FontWeight weight = FontWeight.w600, Color? color}) =>
+  /// Folder icons in the course tree: the platform purple, a bit lighter on
+  /// the dark background so it stays visible.
+  Color get folder => dark ? const Color(0xFF8B74FF) : primary;
+
+  TextStyle style(double size,
+          {FontWeight weight = FontWeight.w600, Color? color}) =>
       TextStyle(
         fontFamily: 'Cairo',
         fontSize: size,
@@ -43,7 +48,8 @@ class CoursePalette {
         color: c.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(20),
       ),
-      child: Text(s.label, style: style(11.5, weight: FontWeight.w800, color: c)),
+      child:
+          Text(s.label, style: style(11.5, weight: FontWeight.w800, color: c)),
     );
   }
 
@@ -54,7 +60,8 @@ class CoursePalette {
           color: c.withValues(alpha: 0.13),
           borderRadius: BorderRadius.circular(6),
         ),
-        child: Text(label, style: style(10.5, weight: FontWeight.w700, color: c)),
+        child:
+            Text(label, style: style(10.5, weight: FontWeight.w700, color: c)),
       );
 
   PreferredSizeWidget appBar(String title, {List<Widget>? actions}) => AppBar(
@@ -105,7 +112,9 @@ Future<String?> askCourseText(
   return showDialog<String>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: Text(title, style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w800)),
+      title: Text(title,
+          style: const TextStyle(
+              fontFamily: 'Cairo', fontWeight: FontWeight.w800)),
       content: TextField(
         controller: ctrl,
         autofocus: true,
@@ -143,8 +152,11 @@ Future<bool> confirmCourseAction(
   final ok = await showDialog<bool>(
     context: context,
     builder: (ctx) => AlertDialog(
-      title: Text(title, style: const TextStyle(fontFamily: 'Cairo', fontWeight: FontWeight.w800)),
-      content: Text(message, style: const TextStyle(fontFamily: 'Cairo', height: 1.6)),
+      title: Text(title,
+          style: const TextStyle(
+              fontFamily: 'Cairo', fontWeight: FontWeight.w800)),
+      content: Text(message,
+          style: const TextStyle(fontFamily: 'Cairo', height: 1.6)),
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(ctx, false),

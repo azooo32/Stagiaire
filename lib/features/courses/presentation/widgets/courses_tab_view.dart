@@ -8,7 +8,9 @@ import '../screens/course_view_screen.dart';
 import 'course_palette.dart';
 import 'course_cover.dart';
 
-/// The student's "الكورسات" list inside the banks tab.
+/// The "Theory Courses" tab list: only the courses the student can open
+/// (subscribed, or open to his university). Finding new courses is the
+/// explore tab's job.
 class CoursesTabView extends StatefulWidget {
   const CoursesTabView({super.key});
 
@@ -30,7 +32,9 @@ class _CoursesTabViewState extends State<CoursesTabView> {
 
   Future<void> _load() async {
     try {
-      final list = await _repo.fetchStudentCourses();
+      final list = (await _repo.fetchStudentCourses())
+          .where((c) => c.hasAccess)
+          .toList();
       if (!mounted) return;
       setState(() {
         _courses = list;
@@ -59,16 +63,46 @@ class _CoursesTabViewState extends State<CoursesTabView> {
     if (_courses.isEmpty) {
       return ListView(
         physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 32),
         children: [
-          const SizedBox(height: 100),
+          const SizedBox(height: 90),
           Icon(_error != null ? Icons.cloud_off_rounded : Icons.school_outlined,
               size: 48, color: pal.muted),
           const SizedBox(height: 12),
           Text(
-            _error ?? 'لا توجد كورسات لمرحلتك وجامعتك حالياً',
+            _error ?? 'لم تشترك في أي كورس نظري بعد',
             textAlign: TextAlign.center,
-            style: pal.style(14.5, color: pal.muted),
+            style: pal.style(15, weight: FontWeight.w700),
           ),
+          if (_error == null) ...[
+            const SizedBox(height: 6),
+            Text(
+              'تجد كل الكورسات في صفحة الاستكشاف، ويظهر هنا كل كورس تشترك فيه.',
+              textAlign: TextAlign.center,
+              style: pal
+                  .style(13.5, weight: FontWeight.w500, color: pal.muted)
+                  .copyWith(height: 1.6),
+            ),
+            const SizedBox(height: 16),
+            Center(
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: CoursePalette.primary,
+                  minimumSize: const Size(0, 44),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                // Bottom-bar index 3 = the explore tab.
+                onPressed: () =>
+                    Provider.of<AppProvider>(context, listen: false)
+                        .setCurrentTab(3),
+                icon: const Icon(Icons.explore_rounded, size: 20),
+                label: const Text('استكشف الكورسات',
+                    style: TextStyle(
+                        fontFamily: 'Cairo', fontWeight: FontWeight.w700)),
+              ),
+            ),
+          ],
         ],
       );
     }
@@ -76,7 +110,8 @@ class _CoursesTabViewState extends State<CoursesTabView> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 1040),
         child: ListView.separated(
-          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+          physics: const AlwaysScrollableScrollPhysics(
+              parent: BouncingScrollPhysics()),
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 90),
           itemCount: _courses.length,
           separatorBuilder: (_, __) => const SizedBox(height: 12),
@@ -119,117 +154,20 @@ class _CoursesTabViewState extends State<CoursesTabView> {
                   Text(sc.lecturerName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: pal.style(12.5, weight: FontWeight.w600, color: pal.muted)),
+                      style: pal.style(12.5,
+                          weight: FontWeight.w600, color: pal.muted)),
                   Text('${c.itemCount} محاضرة',
-                      style: pal.style(12, weight: FontWeight.w500, color: pal.muted)),
+                      style: pal.style(12,
+                          weight: FontWeight.w500, color: pal.muted)),
                 ],
               ),
             ),
             const SizedBox(width: 8),
-            sc.hasAccess
-                ? pal.badge('مشترك', const Color(0xFF22A66A))
-                : Icon(Icons.lock_outline_rounded, color: pal.muted),
+            // All of them are open: an arrow instead of a "مشترك" badge.
+            Icon(Icons.arrow_forward_ios_rounded, size: 16, color: pal.muted),
           ]),
         ),
       ),
     );
-  }
-}
-
-/// Wraps the banks grid with a "بنوك الأسئلة / الكورسات" switch.
-/// The switch appears only when the user sees at least one published course
-/// (or is a lecturer / the owner), so nothing changes for other students.
-class SubjectsCoursesSwitch extends StatefulWidget {
-  final Widget banks;
-  const SubjectsCoursesSwitch({super.key, required this.banks});
-
-  @override
-  State<SubjectsCoursesSwitch> createState() => _SubjectsCoursesSwitchState();
-}
-
-class _SubjectsCoursesSwitchState extends State<SubjectsCoursesSwitch> {
-  static bool _lastShowCourses = false; // remembered while the app runs
-  bool? _available;
-  late bool _showCourses = _lastShowCourses;
-
-  @override
-  void initState() {
-    super.initState();
-    _check();
-  }
-
-  Future<void> _check() async {
-    final provider = Provider.of<AppProvider>(context, listen: false);
-    var ok = provider.isLecturer || provider.isOwner;
-    if (!ok) {
-      try {
-        ok = await CoursesRepository().hasVisibleCourses();
-      } catch (_) {
-        ok = false;
-      }
-    }
-    if (mounted) setState(() => _available = ok);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_available != true) return widget.banks;
-    final dark = Provider.of<AppProvider>(context).isDarkTheme;
-    final pal = CoursePalette(dark);
-
-    Widget pill(String label, IconData icon, bool courses) {
-      final selected = _showCourses == courses;
-      return Expanded(
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => setState(() {
-            _showCourses = courses;
-            _lastShowCourses = courses;
-          }),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: selected ? CoursePalette.primary : Colors.transparent,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Icon(icon, size: 18, color: selected ? Colors.white : pal.muted),
-              const SizedBox(width: 6),
-              Text(label,
-                  style: pal.style(14,
-                      weight: FontWeight.w800,
-                      color: selected ? Colors.white : pal.muted)),
-            ]),
-          ),
-        ),
-      );
-    }
-
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: pal.card,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: pal.border),
-              ),
-              child: Row(children: [
-                pill('بنوك الأسئلة', Icons.quiz_rounded, false),
-                const SizedBox(width: 4),
-                pill('الكورسات', Icons.school_rounded, true),
-              ]),
-            ),
-          ),
-        ),
-      ),
-      Expanded(child: _showCourses ? const CoursesTabView() : widget.banks),
-    ]);
   }
 }

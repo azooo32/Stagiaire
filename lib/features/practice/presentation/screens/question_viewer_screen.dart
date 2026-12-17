@@ -1801,7 +1801,7 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
-          flex: 9,
+          flex: 3, // question + options: the larger side
           child: SingleChildScrollView(
             physics: const BouncingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),
@@ -1811,9 +1811,8 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
             ),
           ),
         ),
-        Container(width: 1, color: borderColor),
         Expanded(
-          flex: 11,
+          flex: 2, // explanation, inside its own container: no divider line
           child: SingleChildScrollView(
             physics: const BouncingScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(14, 10, 14, 20),

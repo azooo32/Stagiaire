@@ -36,29 +36,71 @@ class Course {
   final String title;
   final String description;
   final String? coverPath;
+
+  /// Lecturer's photo shown in front of the cover on the explore card:
+  /// '<course_id>/lecturer.<ext>' in bucket course-pdfs. Null = initials.
+  final String? lecturerPhotoPath;
+
+  /// First stage (courses.stage); older app builds read only this.
   final String stage;
+
+  /// Every stage the course is for (course_stages), first stage included.
+  final List<String> stages;
+
+  /// 'طب' for now (courses.specialty).
+  final String specialty;
   final String lecturerId;
   final CourseStatus status;
   final num? listPrice;
   final num? minPrice;
+
+  /// Discounted price set by the owner or an admin; null = no discount.
+  final num? offerPrice;
+
+  /// The discount ends then; null = until removed.
+  final DateTime? offerEndsAt;
   final DateTime? publishedAt;
   final List<String> universities;
   final int itemCount;
 
-  const Course({
+  Course({
     required this.id,
     required this.title,
     required this.description,
     required this.coverPath,
+    this.lecturerPhotoPath,
     required this.stage,
+    List<String>? stages,
+    this.specialty = 'طب',
     required this.lecturerId,
     required this.status,
     required this.listPrice,
     required this.minPrice,
+    this.offerPrice,
+    this.offerEndsAt,
     required this.publishedAt,
     required this.universities,
     required this.itemCount,
-  });
+  }) : stages = stages ?? (stage.isEmpty ? const [] : [stage]);
+
+  /// "المرحلة الرابعة، المرحلة الخامسة"
+  String get stagesLabel => stages.join('، ');
+
+  /// A discount is on now (set, below the price, not ended).
+  bool get offerActive {
+    final o = offerPrice, l = listPrice;
+    if (o == null || l == null || o >= l) return false;
+    final end = offerEndsAt;
+    return end == null || end.isAfter(DateTime.now());
+  }
+
+  /// What a student pays now: the discounted price while it is on.
+  num? get price => offerActive ? offerPrice : listPrice;
+
+  /// "20" for 20% off; 0 without a discount.
+  int get offerPercent => offerActive && (listPrice ?? 0) > 0
+      ? (((listPrice! - offerPrice!) / listPrice!) * 100).round()
+      : 0;
 
   /// Once published (even if later archived) lectures are hidden, never
   /// deleted, so students' notes on them survive.
@@ -70,6 +112,17 @@ class Course {
         .where((u) => u.isNotEmpty)
         .toList()
       ..sort();
+    final stage = j['stage']?.toString() ?? '';
+    // First stage first, the others in the official order.
+    final stageRows = (j['course_stages'] as List? ?? const [])
+        .map((e) => (e as Map)['stage']?.toString().trim() ?? '')
+        .where((s) => s.isNotEmpty)
+        .toSet();
+    final stages = <String>[
+      if (stage.trim().isNotEmpty) stage.trim(),
+      ...(stageRows.toList()..sort(_stageOrder))
+          .where((s) => s != stage.trim()),
+    ];
     final countList = j['course_items'] as List?;
     final count = (countList != null && countList.isNotEmpty)
         ? ((countList.first as Map)['count'] as num?)?.toInt() ?? 0
@@ -79,16 +132,47 @@ class Course {
       title: j['title']?.toString() ?? '',
       description: j['description']?.toString() ?? '',
       coverPath: j['cover_path']?.toString(),
-      stage: j['stage']?.toString() ?? '',
+      lecturerPhotoPath: j['lecturer_photo_path']?.toString(),
+      stage: stage,
+      stages: stages,
+      specialty: (j['specialty']?.toString().trim().isNotEmpty ?? false)
+          ? j['specialty'].toString().trim()
+          : 'طب',
       lecturerId: j['lecturer_id']?.toString() ?? '',
       status: courseStatusFrom(j['status']?.toString()),
       listPrice: j['list_price'] as num?,
       minPrice: j['min_price'] as num?,
+      offerPrice: j['offer_price'] as num?,
+      offerEndsAt:
+          DateTime.tryParse(j['offer_ends_at']?.toString() ?? '')?.toLocal(),
       publishedAt: DateTime.tryParse(j['published_at']?.toString() ?? ''),
       universities: unis,
       itemCount: count,
     );
   }
+}
+
+/// Sorts stage names by their number (الأولى .. السادسة, then the rest).
+int _stageOrder(String a, String b) {
+  const order = [
+    'الأولى',
+    'الثانية',
+    'الثالثة',
+    'الرابعة',
+    'الخامسة',
+    'السادسة',
+    'امتياز',
+    'مقيم',
+    'أخصائي',
+    'استشاري',
+  ];
+  int rank(String s) {
+    final i = order.indexWhere(s.contains);
+    return i < 0 ? order.length : i;
+  }
+
+  final r = rank(a).compareTo(rank(b));
+  return r != 0 ? r : a.compareTo(b);
 }
 
 class CourseFolder {
@@ -119,15 +203,35 @@ class CourseFolder {
 }
 
 /// One "practice this lecture" link to a question bank.
+/// A bank question the lecturer may add to a lecture's MCQ.
+class BankQuestionPick {
+  final int id;
+  final String preview;
+  final String? subTitle;
+  final String? source;
+  const BankQuestionPick({
+    required this.id,
+    required this.preview,
+    this.subTitle,
+    this.source,
+  });
+}
+
 class CourseItemLink {
   final String id;
   final String itemId;
-  final String linkType; // subject | title | subtitle
+  final String linkType; // subject | title | subtitle | question
   final int subjectId;
   final String subjectName;
   final String? title;
   final String? subTitle;
   final int? titleRowId;
+
+  /// One picked question (link_type 'question').
+  final int? questionId;
+
+  /// Start of that question's text, shown to the lecturer.
+  final String? label;
 
   const CourseItemLink({
     required this.id,
@@ -138,11 +242,16 @@ class CourseItemLink {
     required this.title,
     required this.subTitle,
     required this.titleRowId,
+    this.questionId,
+    this.label,
   });
+
+  bool get isQuestion => linkType == 'question';
 
   String get display => switch (linkType) {
         'subject' => '$subjectName (كل المادة)',
         'title' => '$subjectName › $title',
+        'question' => 'سؤال: ${label ?? '#$questionId'}',
         _ => '$subjectName › $title › $subTitle',
       };
 
@@ -155,6 +264,8 @@ class CourseItemLink {
         title: j['title']?.toString(),
         subTitle: j['sub_title']?.toString(),
         titleRowId: (j['title_row_id'] as num?)?.toInt(),
+        questionId: (j['question_id'] as num?)?.toInt(),
+        label: j['label']?.toString(),
       );
 }
 
@@ -172,6 +283,10 @@ class CourseItem {
   final String stationId;
   final List<CourseItemLink> links;
 
+  /// Total length of the lecturer's voice recordings (ms), kept current by
+  /// a database trigger (course_items.voice_ms). 0 = no recording.
+  final int voiceMs;
+
   const CourseItem({
     required this.id,
     required this.courseId,
@@ -184,12 +299,14 @@ class CourseItem {
     required this.pdfPath,
     required this.stationId,
     required this.links,
+    this.voiceMs = 0,
   });
 
   factory CourseItem.fromJson(Map<String, dynamic> j) {
     final slide = (j['slides'] as Map?) ?? const {};
     final links = (j['course_item_links'] as List? ?? const [])
-        .map((e) => CourseItemLink.fromJson(Map<String, dynamic>.from(e as Map)))
+        .map(
+            (e) => CourseItemLink.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     return CourseItem(
       id: j['id'].toString(),
@@ -203,6 +320,7 @@ class CourseItem {
       pdfPath: slide['pdf_url']?.toString() ?? '',
       stationId: slide['station_id']?.toString() ?? '',
       links: links,
+      voiceMs: (j['voice_ms'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -239,7 +357,9 @@ class CourseTree {
 
   int itemCountUnder(String folderId) {
     final ids = subtreeFolderIds(folderId);
-    return items.where((i) => i.folderId != null && ids.contains(i.folderId)).length;
+    return items
+        .where((i) => i.folderId != null && ids.contains(i.folderId))
+        .length;
   }
 
   /// "Folder A / Sub B" path, for the move picker.
@@ -278,17 +398,135 @@ class BankTitleRow {
       );
 }
 
-/// A course as a student sees it in the "الكورسات" list.
+/// A course as a student sees it in the course lists (explore, الكورسات).
+/// The numbers count only what students see (no hidden lectures).
 class StudentCourse {
   final Course course;
   final String lecturerName;
   final bool hasAccess;
+  final int pdfCount;
+  final int freeCount;
+
+  /// Total length of the lecturer's voice recordings (ms).
+  final int voiceMs;
+
+  /// At least one lecture has "practice this lecture" bank links.
+  final bool hasBank;
+
+  /// Average stars (1-5), null while nobody has rated.
+  final double? ratingAvg;
+  final int ratingCount;
+
+  /// This user's own stars, null if he has not rated.
+  final int? myRating;
 
   const StudentCourse({
     required this.course,
     required this.lecturerName,
     required this.hasAccess,
+    this.pdfCount = 0,
+    this.freeCount = 0,
+    this.voiceMs = 0,
+    this.hasBank = false,
+    this.ratingAvg,
+    this.ratingCount = 0,
+    this.myRating,
   });
+
+  /// Published within the last 21 days.
+  bool get isNew {
+    final at = course.publishedAt;
+    return at != null && DateTime.now().difference(at).inDays < 21;
+  }
+
+  /// The same course after this user gave [stars]: average and count are
+  /// updated here, so the screen does not wait for a reload.
+  StudentCourse withMyRating(int stars) {
+    final avg = ratingAvg ?? 0;
+    final old = myRating;
+    final count = old == null ? ratingCount + 1 : ratingCount;
+    final sum = avg * ratingCount - (old ?? 0) + stars;
+    return StudentCourse(
+      course: course,
+      lecturerName: lecturerName,
+      hasAccess: hasAccess,
+      pdfCount: pdfCount,
+      freeCount: freeCount,
+      voiceMs: voiceMs,
+      hasBank: hasBank,
+      ratingAvg: count == 0 ? null : sum / count,
+      ratingCount: count,
+      myRating: stars,
+    );
+  }
+}
+
+/// Several courses sold at one price (explore tab only). Activating it
+/// gives ordinary course subscriptions, so after buying the student just
+/// has the courses.
+class CourseBundle {
+  final String id;
+  final String title;
+  final String description;
+  final num price;
+
+  /// Its courses, in the order the admin chose.
+  final List<String> courseIds;
+
+  /// Sum of the courses' own prices ("بدل …").
+  final num listTotal;
+
+  /// How many of its courses this user can already open.
+  final int ownedCount;
+
+  /// What this user pays: the bundle price minus the shares of the courses
+  /// he already has (each course's share = price * its list price / total).
+  final num myPrice;
+
+  const CourseBundle({
+    required this.id,
+    required this.title,
+    this.description = '',
+    required this.price,
+    required this.courseIds,
+    required this.listTotal,
+    this.ownedCount = 0,
+    num? myPrice,
+  }) : myPrice = myPrice ?? price;
+
+  factory CourseBundle.fromJson(Map<String, dynamic> j) => CourseBundle(
+        id: j['bundle_id'].toString(),
+        title: (j['title'] ?? '').toString(),
+        description: (j['description'] ?? '').toString(),
+        price: (j['price'] as num?) ?? 0,
+        courseIds: [
+          for (final id in (j['course_ids'] as List? ?? const [])) id.toString()
+        ],
+        listTotal: (j['list_total'] as num?) ?? 0,
+        ownedCount: (j['owned_count'] as num?)?.toInt() ?? 0,
+        myPrice: j['my_price'] as num?,
+      );
+
+  int get courseCount => courseIds.length;
+  bool get ownsAll => courseCount > 0 && ownedCount >= courseCount;
+  num get saving => listTotal > price ? listTotal - price : 0;
+
+  /// He has some of its courses, so he pays less than the bundle price.
+  bool get reducedForMe => ownedCount > 0 && !ownsAll && myPrice < price;
+
+  /// Saving in whole percent of [listTotal]; 0 when there is none.
+  int get savingPercent =>
+      listTotal > 0 ? ((saving / listTotal) * 100).round() : 0;
+}
+
+/// "45 min", "2 h", "3 h 20 min": total voice length on cards and rows.
+/// Rounded up, so a short recording still shows "1 min".
+String formatVoiceDuration(int ms) {
+  final minutes = (ms / 60000).ceil();
+  if (minutes < 60) return '$minutes min';
+  final h = minutes ~/ 60;
+  final m = minutes % 60;
+  return m == 0 ? '$h h' : '$h h $m min';
 }
 
 extension StudentTree on CourseTree {
@@ -304,7 +542,8 @@ extension StudentTree on CourseTree {
       folders: folders.where((f) => !hidden.contains(f.id)).toList(),
       items: items
           .where((i) =>
-              !i.isHidden && (i.folderId == null || !hidden.contains(i.folderId)))
+              !i.isHidden &&
+              (i.folderId == null || !hidden.contains(i.folderId)))
           .toList(),
     );
   }

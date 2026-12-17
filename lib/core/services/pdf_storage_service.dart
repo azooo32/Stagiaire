@@ -4,6 +4,10 @@ import 'package:path_provider/path_provider.dart';
 
 class PdfStorageService {
   static const String _cachedPdfsFolder = 'cached_pdfs';
+
+  /// Folder (inside the app support folder) of downloaded PDFs; the course
+  /// lecture background downloads write into it too.
+  static const String cachedPdfsFolder = _cachedPdfsFolder;
   static const String _savedPdfsFolder = 'saved_pdfs';
 
   /// Returns the private application support directory for caching downloaded station PDFs.

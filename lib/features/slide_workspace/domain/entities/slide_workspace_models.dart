@@ -42,6 +42,7 @@ abstract class WorkspaceObject {
 }
 
 double _round2(double val) => (val * 100).round() / 100.0;
+double _round4(double val) => (val * 10000).round() / 10000.0;
 
 class StrokePoint {
   final double x;
@@ -458,6 +459,37 @@ class PdfPointerEvent {
   final int? drawDurationMs;
   final double? scale; // NEW: zoom scale for viewport events
 
+  // Screen-independent viewport anchor (viewport events recorded since
+  // 1.0.6). x/y/scale above are raw pixels of the recording device, so they
+  // land on a different spot on a screen of another width. These describe
+  // what the lecturer saw relative to the PDF itself:
+  //   anchorPage      page under the centre of the lecturer's screen
+  //   anchorX/Y       that centre point as fractions of the page (0..1)
+  //   visibleW/H      visible area size, in page-widths (1.0 = one page width)
+  // Older app versions ignore these keys and keep using x/y/scale.
+  final int? anchorPage;
+  final double? anchorX;
+  final double? anchorY;
+  final double? visibleW;
+  final double? visibleH;
+  // Recorder's PDF area size in logical pixels. Written on the first
+  // viewport event of a recording and again only when it changes (rotation).
+  // Used to identify each lecturer's screen, e.g. to convert old recordings.
+  final double? screenW;
+  final double? screenH;
+  // Laser size chosen by the lecturer for dot / trail events (1.0 = default
+  // size). Written only when not 1.0; older app versions ignore it.
+  final double? laserScale;
+
+  bool get hasViewportAnchor =>
+      anchorPage != null &&
+      anchorX != null &&
+      anchorY != null &&
+      visibleW != null &&
+      visibleH != null &&
+      visibleW! > 0 &&
+      visibleH! > 0;
+
   const PdfPointerEvent({
     required this.timestampMs,
     required this.pageNumber,
@@ -468,6 +500,14 @@ class PdfPointerEvent {
     this.durationMs,
     this.drawDurationMs,
     this.scale,
+    this.anchorPage,
+    this.anchorX,
+    this.anchorY,
+    this.visibleW,
+    this.visibleH,
+    this.screenW,
+    this.screenH,
+    this.laserScale,
   });
 
   Map<String, dynamic> toJson() => {
@@ -481,6 +521,15 @@ class PdfPointerEvent {
         if (durationMs != null) 'dur': durationMs,
         if (drawDurationMs != null) 'drawDur': drawDurationMs,
         if (scale != null) 'sc': _round2(scale!),
+        if (anchorPage != null) 'cp': anchorPage,
+        // 4 decimals: at 12x zoom 0.01 of a page is a visible jump.
+        if (anchorX != null) 'cx': _round4(anchorX!),
+        if (anchorY != null) 'cy': _round4(anchorY!),
+        if (visibleW != null) 'vw': _round4(visibleW!),
+        if (visibleH != null) 'vh': _round4(visibleH!),
+        if (screenW != null) 'sw': _round2(screenW!),
+        if (screenH != null) 'sh': _round2(screenH!),
+        if (laserScale != null) 'ls': _round2(laserScale!),
       };
 
   factory PdfPointerEvent.fromJson(Map<String, dynamic> json) {
@@ -507,6 +556,14 @@ class PdfPointerEvent {
       durationMs: json['dur'] != null ? (json['dur'] as num).toInt() : null,
       drawDurationMs: json['drawDur'] != null ? (json['drawDur'] as num).toInt() : null,
       scale: json['sc'] != null ? (json['sc'] as num).toDouble() : null,
+      anchorPage: json['cp'] != null ? (json['cp'] as num).toInt() : null,
+      anchorX: json['cx'] != null ? (json['cx'] as num).toDouble() : null,
+      anchorY: json['cy'] != null ? (json['cy'] as num).toDouble() : null,
+      visibleW: json['vw'] != null ? (json['vw'] as num).toDouble() : null,
+      visibleH: json['vh'] != null ? (json['vh'] as num).toDouble() : null,
+      screenW: json['sw'] != null ? (json['sw'] as num).toDouble() : null,
+      screenH: json['sh'] != null ? (json['sh'] as num).toDouble() : null,
+      laserScale: json['ls'] != null ? (json['ls'] as num).toDouble() : null,
     );
   }
 }

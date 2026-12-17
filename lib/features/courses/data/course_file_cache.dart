@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/services/pdf_storage_service.dart';
+import 'course_downloads.dart';
 
 /// Remembers which course PDFs are on this device, so they can be removed
 /// when the user signs out or loses access to the course (subscription
@@ -41,8 +42,8 @@ class CourseFileCache {
     await _write(map);
   }
 
-  /// Deletes the PDF, its rendered pages, local notes copy and downloaded
-  /// recordings of one lecture. Notes are safe on the server.
+  /// Deletes the PDF, its MCQ copy, rendered pages, local notes copy and
+  /// downloaded recordings of one lecture. Notes are safe on the server.
   static Future<void> _deleteFiles(String slideId) async {
     Future<void> rm(FileSystemEntity e) async {
       try {
@@ -53,7 +54,12 @@ class CourseFileCache {
     try {
       final dir = await PdfStorageService.getPdfCacheDirectory();
       final pdf = '${dir.path}/$slideId.pdf';
-      for (final p in [pdf, '$pdf.path', '$pdf.tmp']) {
+      for (final p in [
+        pdf,
+        '$pdf.path',
+        '$pdf.tmp',
+        '${dir.path}/$slideId.mcq.json',
+      ]) {
         await rm(File(p));
       }
       final tmp = await getTemporaryDirectory();
@@ -65,6 +71,8 @@ class CourseFileCache {
 
   /// Sign-out / account deletion: no course file stays on the device.
   static Future<void> purgeAll() async {
+    // Downloads still running would write a file after sign-out.
+    await CourseDownloads.instance.stopAll();
     final map = await _read();
     for (final slideId in map.keys) {
       await _deleteFiles(slideId);

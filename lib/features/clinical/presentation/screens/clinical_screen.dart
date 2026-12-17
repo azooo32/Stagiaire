@@ -9,6 +9,7 @@ import '../../../subjects/presentation/screens/subject_topics_screen.dart';
 import 'clinical_subject_screen.dart';
 import '../../../../core/theme/colors.dart';
 import '../../../../core/constants/universities.dart';
+import '../../../../core/widgets/app_tab_header.dart';
 
 class ClinicalCategory {
   final String title;
@@ -56,7 +57,6 @@ class ClinicalScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final provider = Provider.of<AppProvider>(context);
-    final double statusBarHeight = MediaQuery.of(context).padding.top;
 
     final List<ClinicalCategory> categories = [];
     final user = provider.currentUser;
@@ -139,57 +139,20 @@ class ClinicalScreen extends StatelessWidget {
             ? const Center(child: LogoSpinner())
             : Column(
                 children: [
-                  // Curved Gradient Header
-                  Container(
-                    width: double.infinity,
-                    padding: EdgeInsets.only(
-                      top: statusBarHeight + 8,
-                      bottom: 14,
-                      left: 16,
-                      right: 16,
-                    ),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: provider.isDarkTheme
-                            ? const [Color(0xFF6047D6), Color(0xFF4930B6)]
-                            : const [Color(0xFF7B5EFF), Color(0xFF5B3EEF)],
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
+                  // Same header as the other tabs (height, title size,
+                  // corners).
+                  AppTabHeader(
+                    dark: provider.isDarkTheme,
+                    title: AppTabHeader.titleText('Clinical'),
+                    start: [
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back, color: Colors.white),
+                        onPressed: () {
+                          // Reset active tab to Home (Index 2)
+                          provider.setCurrentTab(2);
+                        },
                       ),
-                      borderRadius: const BorderRadius.only(
-                        bottomLeft: Radius.circular(24),
-                        bottomRight: Radius.circular(24),
-                      ),
-                    ),
-                    child: Column(
-                      children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.arrow_back,
-                                  color: Colors.white),
-                              onPressed: () {
-                                // Reset active tab to Home (Index 2)
-                                provider.setCurrentTab(2);
-                              },
-                            ),
-                            const Text(
-                              'Clinical',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 22,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
-                            const SizedBox(
-                                width:
-                                    48), // Equal balancing width for back button
-                          ],
-                        ),
-                      ],
-                    ),
+                    ],
                   ),
 
                   // Grid content

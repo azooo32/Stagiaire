@@ -36,6 +36,7 @@ import '../widgets/workspace_object_renderers.dart';
 import '../widgets/stagiaire_slide_painters.dart';
 import '../widgets/pdf_lecture_painters.dart';
 import '../widgets/pdf_lecture_recording_bar.dart';
+import '../widgets/pdf_study_timer.dart';
 import '../widgets/pdf_text_layer.dart';
 import '../../../../core/services/capacitive_stylus_service.dart';
 import '../../../anatomy_3d/domain/anatomy_3d_models.dart';
@@ -44,15 +45,6 @@ import '../../../anatomy_3d/presentation/anatomy_3d_toolbar.dart';
 import '../../../anatomy_3d/presentation/anatomy_overlay_layer.dart';
 import '../../../anatomy_3d/presentation/pdf_widget_box.dart';
 import '../../../courses/data/course_storage.dart';
-
-/// "Practice this lecture" link, shown when the reader reaches the last page
-/// of a course PDF. [payload] is whatever the caller needs to open it.
-class PdfPracticeLink {
-  final String label;
-  final bool locked;
-  final Object? payload;
-  const PdfPracticeLink({required this.label, this.locked = false, this.payload});
-}
 
 class PdfWorkspaceScreen extends StatefulWidget {
   final String stationName;
@@ -65,9 +57,14 @@ class PdfWorkspaceScreen extends StatefulWidget {
   /// its lecturer, false for students.
   final bool? canManageLectures;
 
-  /// Course PDFs only: bank links offered at the end of the lecture.
-  final List<PdfPracticeLink> practiceLinks;
-  final void Function(PdfPracticeLink link)? onPracticeLink;
+  /// Course PDFs only: a page placed after the last PDF page, inside the
+  /// same scroll (practice questions). Gets the page width and the height
+  /// of the visible area (so it can fill the screen). When the reader
+  /// scrolls down onto it, the view snaps so it fills the screen; dragging
+  /// outside its own scrolling part goes back to the PDF pages.
+  final Widget Function(
+          BuildContext context, double pageWidth, double viewportHeight)?
+      trailingBuilder;
 
   const PdfWorkspaceScreen({
     super.key,
@@ -76,8 +73,7 @@ class PdfWorkspaceScreen extends StatefulWidget {
     required this.pdfSlide,
     required this.localPdfPath,
     this.canManageLectures,
-    this.practiceLinks = const [],
-    this.onPracticeLink,
+    this.trailingBuilder,
   });
 
   @override
@@ -89,69 +85,42 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   bool _canManageLectures(AppProvider provider) =>
       widget.canManageLectures ?? provider.isAdminOrOwner;
 
-  /// The reader is on the last page of a PDF that has practice links.
-  bool get _showPracticeCard {
-    if (widget.practiceLinks.isEmpty || _isRecordingLecture) return false;
-    final count = _pdfDocument?.pagesCount ?? 0;
-    return count > 0 && _currentPageIndex >= count - 1;
-  }
-
-  void _openPracticeLinks() {
-    final dark = Provider.of<AppProvider>(context, listen: false).isDarkTheme;
-    showModalBottomSheet<void>(
-      context: context,
-      useSafeArea: true,
-      backgroundColor: dark ? const Color(0xFF18162B) : Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-      ),
-      builder: (ctx) {
-        final ink = dark ? const Color(0xFFE8EAF0) : const Color(0xFF1E293B);
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(8, 14, 8, 10),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                  child: Text('تدرّب على هذه المحاضرة',
-                      style: TextStyle(
-                          fontFamily: 'Cairo',
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                          color: ink)),
-                ),
-                for (final link in widget.practiceLinks)
-                  ListTile(
-                    leading: Icon(
-                      link.locked ? Icons.lock_outline_rounded : Icons.quiz_rounded,
-                      color: link.locked ? Colors.grey : const Color(0xFF6B4EFF),
-                    ),
-                    title: Text(link.label,
-                        style: TextStyle(
-                            fontFamily: 'Cairo',
-                            fontWeight: FontWeight.w700,
-                            color: ink)),
-                    trailing: const Icon(Icons.chevron_left_rounded),
-                    onTap: () {
-                      Navigator.pop(ctx);
-                      widget.onPracticeLink?.call(link);
-                    },
-                  ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
 
   late final SlideWorkspaceController controller;
   late final _PdfSlideRepository _pdfRepository;
   final ScrollController _scrollController = ScrollController();
   final TransformationController _transformationController = TransformationController();
+
+  /// The page after the last PDF page (course practice).
+  final GlobalKey _trailingKey = GlobalKey();
+
+  /// Last finger movement of a pan: below 0 = towards the end of the PDF.
+  double _lastPanDy = 0;
+
+  /// After a downward scroll: if the trailing page is at least a fifth in
+  /// view (and not already at the top), slide it up to fill the screen.
+  /// Returns true when it took over the end of the scroll.
+  bool _snapToTrailing() {
+    if (widget.trailingBuilder == null || _isRecordingLecture) return false;
+    final box = _trailingKey.currentContext?.findRenderObject() as RenderBox?;
+    final view = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || view == null || !box.attached || !view.attached) {
+      return false;
+    }
+    final viewTop = view.localToGlobal(Offset.zero).dy;
+    final viewH = view.size.height;
+    // The card itself, under its top padding.
+    final top = box.localToGlobal(const Offset(0, 18)).dy - viewTop;
+    final visible = viewH - top;
+    if (top <= 2 || visible < viewH * 0.2) return false;
+    final ty = _transformationController.value.getTranslation().y;
+    _flingAnimationController
+      ..stop()
+      ..value = ty;
+    _flingAnimationController.animateTo(ty - top,
+        duration: const Duration(milliseconds: 320), curve: Curves.easeOutCubic);
+    return true;
+  }
 
   late final AnimationController _flingAnimationController;
   final GlobalKey _contentKey = GlobalKey();
@@ -182,6 +151,10 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   StreamSubscription? _completeSub;
 
   String? _activeAudioPath;
+
+  /// The active lecture recording plays live from the server (not yet on
+  /// the device); it moves to the downloaded file as soon as it is there.
+  bool _lectureFromNetwork = false;
   PlayerState _playerState = PlayerState.stopped;
   Duration _currentPosition = Duration.zero;
   Duration _totalDuration = Duration.zero;
@@ -220,6 +193,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   double _lastRecordedScrollY = 0.0;
   double _lastRecordedScrollX = 0.0;
   double _lastRecordedScale = 1.0;
+  /// PDF area size last written into a viewport event of this recording.
+  Size? _lastRecordedViewportSize;
 
   // ── Student Auto-Recenter & Smooth 60fps Gliding ──────────────────────────
   /// True while the student is manually panning/zooming the PDF
@@ -244,6 +219,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   // Live and Replay Laser pointers
   Offset? _liveLaserDot;
   int? _liveLaserPage;
+  double _liveLaserScale = 1.0; // size of the dot shown now (live or replay)
+  double _currentTrailScale = 1.0; // size of the trail being drawn live
   final List<ActiveLaserTrail> _activeLaserTrails = [];
   List<Offset> _currentDrawingTrail = [];
   int _trailStartTimeMs = 0;
@@ -297,6 +274,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   Map<int, List<PdfSoundAnnotationMeta>> _soundsByPage = {};
   Map<int, List<SlideStroke>> _lectureStrokesByPage = {};
   final Set<String> _cachingLectureAudioIds = {};
+  /// Download progress of each lecture audio being saved (0..1 by bytes,
+  /// -1 while the size is unknown). Drives the ring around its button.
+  final Map<String, ValueNotifier<double>> _lectureDownloadProgress = {};
 
   void _rebuildSoundsByPage() {
     final map = <int, List<PdfSoundAnnotationMeta>>{};
@@ -310,7 +290,11 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     final map = <int, List<SlideStroke>>{};
     for (final rec in _lectureRecordings) {
       for (final entry in rec.strokesData.entries) {
-        map.putIfAbsent(entry.key, () => []).addAll(entry.value);
+        // Apply each recording's own eraser here (final state), so an eraser
+        // of one recording never hides strokes of another in the merged view.
+        final erased = PdfLecturerNotesPainter.erasedTimes(entry.value);
+        map.putIfAbsent(entry.key, () => []).addAll(entry.value.where(
+            (s) => PdfLecturerNotesPainter.isVisible(s, erased, null)));
       }
     }
     _lectureStrokesByPage = map;
@@ -324,14 +308,89 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   /// Null on web. Stays empty (no WebView, no UI) for PDFs without boxes.
   Anatomy3DSession? _anatomy3d;
 
+  // ── Study timer ("⋮" menu) & pinch-zoom indicator ────────────────────────
+  final PdfStudyTimer _studyTimer = PdfStudyTimer();
+  bool _studyTimerRunning = false;
+  final ValueNotifier<bool> _zoomIndicatorVisible = ValueNotifier(false);
+  Timer? _zoomIndicatorTimer;
+
+  void _onStudyTimerChanged() {
+    if (!mounted || _studyTimer.isRunning == _studyTimerRunning) return;
+    setState(() => _studyTimerRunning = _studyTimer.isRunning);
+  }
+
+  Future<void> _onStudyTimerFinished() async {
+    if (!mounted) return;
+    final result = await showPdfStudyTimerFinishedDialog(context);
+    if (!mounted || result == null) return;
+    if (result > 0) {
+      _studyTimer.extend(result);
+    } else if (await _handleBack() && mounted) {
+      Navigator.pop(context);
+    }
+  }
+
+  /// Shows the zoom % at the bottom for a moment while pinching.
+  void _flashZoomIndicator() {
+    _zoomIndicatorVisible.value = true;
+    _zoomIndicatorTimer?.cancel();
+    _zoomIndicatorTimer = Timer(const Duration(milliseconds: 900), () {
+      _zoomIndicatorVisible.value = false;
+    });
+  }
+
+  List<PopupMenuEntry<String>> _buildPdfMenuItems(BuildContext context) {
+    final provider = Provider.of<AppProvider>(context, listen: false);
+    final isDark = provider.isDarkTheme;
+    return [
+      // Dark / light mode: closes the menu (its colours are fixed while
+      // open) and switches the app theme.
+      PopupMenuItem<String>(
+        value: 'theme',
+        child: PdfMenuThemeTile(
+          isDark: isDark,
+          onToggle: () {
+            Navigator.of(context).pop();
+            provider.toggleTheme();
+          },
+        ),
+      ),
+      const PopupMenuDivider(height: 1),
+      // Row tap: timer settings. Switch: on / off right in the menu.
+      PopupMenuItem<String>(
+        value: 'timer',
+        child: PdfStudyTimerMenuTile(timer: _studyTimer, isDark: isDark),
+      ),
+    ];
+  }
+
+  void _onPdfMenuSelected(String value) {
+    if (value == 'theme') {
+      Provider.of<AppProvider>(context, listen: false).toggleTheme();
+    } else if (value == 'timer') {
+      showPdfStudyTimerSheet(context, _studyTimer);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    _studyTimer
+      ..onFinished = _onStudyTimerFinished
+      ..addListener(_onStudyTimerChanged);
+    unawaited(_studyTimer.load());
     CapacitiveStylusService().addListener(_onStylusServiceChanged);
     _preventScreenshot();
     WidgetsBinding.instance.addObserver(this);
     _flingAnimationController = AnimationController.unbounded(vsync: this);
     _flingAnimationController.addListener(_onFlingTick);
+    // A fling that ends with the practice page partly in view: fill the
+    // screen with it (only when moving towards the end).
+    _flingAnimationController.addStatusListener((status) {
+      if (status == AnimationStatus.completed && _lastPanDy < 0) {
+        _snapToTrailing();
+      }
+    });
     _transformationController.addListener(_onTransformationChanged);
 
     _laserPulseController = AnimationController(
@@ -467,7 +526,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (_lastViewportHeight > 0 && _lastViewportWidth > 0) {
       final contentHeight = _contentHeight(_lastPageWidth);
       final horizontalBounds = _translationBounds(
-        _lastPageWidth,
+        _contentWidth(_lastPageWidth),
         _lastViewportWidth,
         scale,
       );
@@ -606,6 +665,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         latestDot.y != null) {
       _liveLaserDot = Offset(latestDot.x!, latestDot.y!);
       _liveLaserPage = latestDot.pageNumber;
+      _liveLaserScale = latestDot.laserScale ?? 1.0;
     } else {
       _liveLaserDot = null;
     }
@@ -614,6 +674,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     final trails = <ActiveLaserTrail>[];
     Offset? replayLaserTip;
     int? replayLaserTipPage;
+    double replayLaserTipScale = 1.0;
 
     for (final e in rec.pointerEvents) {
       if (e.type == PdfPointerType.trail &&
@@ -636,10 +697,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
               startTimeMs: posMs,
               totalDurationMs: fadeDur + 1000,
               pageNumber: e.pageNumber,
+              scale: e.laserScale ?? 1.0,
             ));
 
             replayLaserTip = visiblePts.last;
             replayLaserTipPage = e.pageNumber;
+            replayLaserTipScale = e.laserScale ?? 1.0;
           } else {
             // Finished drawing, full trail smoothly fades out over 2000ms
             final finishTimeMs = startMs + drawDur;
@@ -648,6 +711,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
               startTimeMs: finishTimeMs,
               totalDurationMs: fadeDur,
               pageNumber: e.pageNumber,
+              scale: e.laserScale ?? 1.0,
             ));
           }
         }
@@ -660,6 +724,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (replayLaserTip != null) {
       _liveLaserDot = replayLaserTip;
       _liveLaserPage = replayLaserTipPage;
+      _liveLaserScale = replayLaserTipScale;
     }
 
     // 3. Apply Viewport (Scroll + Zoom) if student is not manually interacting
@@ -1228,6 +1293,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     return false;
   }
 
+  /// Full width of the scrollable content: the page plus the 8px padding on
+  /// each side. Horizontal bounds must use this, not the page width alone —
+  /// otherwise at 100% the page is pushed 8px right (16px gap left, 0 right)
+  /// and, zoomed in, the page's right edge can never be scrolled into view.
+  double _contentWidth(double pageWidth) => pageWidth + 16.0;
+
   double _contentHeight(double pageWidth) {
     final box = _contentKey.currentContext?.findRenderObject() as RenderBox?;
     return box?.hasSize == true
@@ -1271,7 +1342,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
     final contentHeight = _contentHeight(_lastPageWidth);
     final verticalBounds = _translationBounds(contentHeight, _lastViewportHeight, currentScale);
-    final horizontalBounds = _translationBounds(_lastPageWidth, _lastViewportWidth, currentScale);
+    final horizontalBounds = _translationBounds(
+        _contentWidth(_lastPageWidth), _lastViewportWidth, currentScale);
 
     final matrix = _transformationController.value.clone();
     matrix.setTranslationRaw(
@@ -1685,6 +1757,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
   @override
   void dispose() {
+    _studyTimer
+      ..onFinished = null
+      ..removeListener(_onStudyTimerChanged)
+      ..dispose();
+    _zoomIndicatorTimer?.cancel();
+    _zoomIndicatorVisible.dispose();
     CapacitiveStylusService().removeListener(_onStylusServiceChanged);
     _allowScreenshot();
     WidgetsBinding.instance.removeObserver(this);
@@ -1944,8 +2022,13 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
   Future<void> _togglePlayPause(String audioPath) async {
     try {
-      if (_activeAudioPath != audioPath) {
+      // A sound that already ended was released by the player: replay it
+      // from the start like a new one (resume() would play nothing).
+      final ended = _playerState != PlayerState.playing &&
+          _playerState != PlayerState.paused;
+      if (_activeAudioPath != audioPath || ended) {
         _activeAudioPath = audioPath;
+        _lectureFromNetwork = false; // the player now holds a PDF sound
         _isSoundPillCollapsed = false;
         _currentPosition = Duration.zero;
         _totalDuration = Duration.zero;
@@ -2071,15 +2154,130 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     _lastRecordedScrollX = tx;
     _lastRecordedScale   = sc;
 
+    final anchor = _viewportAnchorOf(m);
+    final size = Size(_lastViewportWidth, _lastViewportHeight);
+    final writeSize = size.width > 0 && size != _lastRecordedViewportSize;
+    if (writeSize) _lastRecordedViewportSize = size;
     _recordingPointerEvents.add(
       PdfPointerEvent(
         timestampMs: nowMs,
         pageNumber: _recordingPageNumber,
         type: PdfPointerType.viewport,
+        // Raw pixels: kept for app versions without anchor support.
         x: tx,
         y: ty,
         scale: sc,
+        anchorPage: anchor?.page,
+        anchorX: anchor?.x,
+        anchorY: anchor?.y,
+        visibleW: anchor?.visibleW,
+        visibleH: anchor?.visibleH,
+        screenW: writeSize ? size.width : null,
+        screenH: writeSize ? size.height : null,
       ),
+    );
+  }
+
+  // ── Screen-independent viewport (same spot on every screen size) ─────────
+  // Content layout at scale 1: 8px top/left padding, then each page wrapped
+  // in 6px top + 6px bottom padding, page width = _lastPageWidth.
+
+  double _pageHeightAt(int pageNum, double pageWidth) {
+    final size = _pageSizes[pageNum];
+    final pdfW = size?.width ?? 595.0;
+    final pdfH = size?.height ?? 842.0;
+    return pageWidth * pdfH / pdfW;
+  }
+
+  /// What the lecturer sees, relative to the PDF: the page under the screen
+  /// centre, that centre as fractions of the page, and the visible size in
+  /// page-widths. Null when the layout is not measured yet.
+  ({int page, double x, double y, double visibleW, double visibleH})?
+      _viewportAnchorOf(Matrix4 m) {
+    final pw = _lastPageWidth;
+    final vwPx = _lastViewportWidth;
+    final vhPx = _lastViewportHeight;
+    final pages = controller.slides.length;
+    final sc = m.getMaxScaleOnAxis();
+    if (pw <= 0 || vwPx <= 0 || vhPx <= 0 || pages == 0 || sc <= 0) {
+      return null;
+    }
+    final t = m.getTranslation();
+    final centerX = (vwPx / 2 - t.x) / sc;
+    final centerY = (vhPx / 2 - t.y) / sc;
+
+    var top = 8.0;
+    for (var p = 1; p <= pages; p++) {
+      final h = _pageHeightAt(p, pw);
+      if (centerY < top + h + 12.0 || p == pages) {
+        return (
+          page: p,
+          x: (centerX - 8.0) / pw,
+          y: (centerY - top - 6.0) / h,
+          visibleW: vwPx / sc / pw,
+          visibleH: vhPx / sc / pw,
+        );
+      }
+      top += h + 12.0;
+    }
+    return null;
+  }
+
+  /// Content point (scale 1) of [page] at fractions [fx], [fy] on THIS screen.
+  Offset? _contentPointOf(int page, double fx, double fy) {
+    final pw = _lastPageWidth;
+    if (pw <= 0 || page < 1 || page > controller.slides.length) return null;
+    var top = 8.0;
+    for (var p = 1; p < page; p++) {
+      top += _pageHeightAt(p, pw) + 12.0;
+    }
+    return Offset(8.0 + fx * pw, top + 6.0 + fy * _pageHeightAt(page, pw));
+  }
+
+  /// Converts the lecturer's anchor (interpolated between [a] and [b] by [t])
+  /// to this screen: the zoom that fits the lecturer's whole visible area,
+  /// centred on the same point of the page. Same screen -> identical matrix.
+  /// [fixedScale]: student turned auto-zoom off -> keep their zoom, only
+  /// centre the lecturer's point.
+  ({double x, double y, double scale})? _anchoredViewport(
+      PdfPointerEvent a, PdfPointerEvent? b, double t,
+      {double? fixedScale}) {
+    final pa = _contentPointOf(a.anchorPage!, a.anchorX!, a.anchorY!);
+    if (pa == null) return null;
+    var center = pa;
+    var visW = a.visibleW!;
+    var visH = a.visibleH!;
+    var lecturerSc = a.scale ?? 1.0;
+    if (b != null && t > 0) {
+      final pb = _contentPointOf(b.anchorPage!, b.anchorX!, b.anchorY!);
+      if (pb != null) {
+        center = Offset.lerp(pa, pb, t)!;
+        visW += (b.visibleW! - visW) * t;
+        visH += (b.visibleH! - visH) * t;
+        lecturerSc += ((b.scale ?? 1.0) - lecturerSc) * t;
+      }
+    }
+
+    final pw = _lastPageWidth;
+    final w = _lastViewportWidth;
+    final h = _lastViewportHeight;
+    if (w <= 0 || h <= 0) return null;
+
+    // Largest zoom that still shows everything the lecturer saw.
+    var sc = math.min(w / (visW * pw), h / (visH * pw));
+    // Never zoom out past "page fits the width" unless the lecturer did.
+    final floor = math.min(1.0, lecturerSc).clamp(0.5, 1.0).toDouble();
+    sc = sc.clamp(floor, _kMaxZoom).toDouble();
+    // Lecturer not zoomed + slightly different screen shape: stay at 1.
+    if (lecturerSc <= 1.02 && (sc - 1.0).abs() < 0.04) sc = 1.0;
+    if (fixedScale != null && fixedScale > 0) sc = fixedScale;
+
+    final hb = _translationBounds(_contentWidth(pw), w, sc);
+    final vb = _translationBounds(_contentHeight(pw), h, sc);
+    return (
+      x: (w / 2 - center.dx * sc).clamp(hb.min, hb.max).toDouble(),
+      y: (h / 2 - center.dy * sc).clamp(vb.min, vb.max).toDouble(),
+      scale: sc,
     );
   }
 
@@ -2116,34 +2314,51 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       }
     }
 
+    // a = event to show, b = next event to glide towards (t = 0..1 between).
+    final PdfPointerEvent a;
+    PdfPointerEvent? b;
+    var t = 0.0;
+    if (prevEvent != null && nextEvent != null) {
+      a = prevEvent;
+      final dt = nextEvent.timestampMs - prevEvent.timestampMs;
+      if (dt > 0 && dt <= 800) {
+        b = nextEvent;
+        t = ((posMs - prevEvent.timestampMs) / dt).clamp(0.0, 1.0);
+      }
+    } else if (prevEvent != null) {
+      a = prevEvent;
+    } else if (nextEvent != null) {
+      a = nextEvent;
+    } else {
+      return;
+    }
+
     double targetY;
     double targetX;
     double targetSc;
 
-    if (prevEvent != null && nextEvent != null) {
-      final dt = nextEvent.timestampMs - prevEvent.timestampMs;
-      if (dt > 0 && dt <= 800) {
-        final t = ((posMs - prevEvent.timestampMs) / dt).clamp(0.0, 1.0);
-        targetY = prevEvent.y! + (nextEvent.y! - prevEvent.y!) * t;
-        targetX = (prevEvent.x ?? 0.0) + ((nextEvent.x ?? 0.0) - (prevEvent.x ?? 0.0)) * t;
-        final sc1 = prevEvent.scale ?? 1.0;
-        final sc2 = nextEvent.scale ?? 1.0;
-        targetSc = sc1 + (sc2 - sc1) * t;
-      } else {
-        targetY = prevEvent.y!;
-        targetX = prevEvent.x ?? 0.0;
-        targetSc = prevEvent.scale ?? 1.0;
-      }
-    } else if (prevEvent != null) {
-      targetY = prevEvent.y!;
-      targetX = prevEvent.x ?? 0.0;
-      targetSc = prevEvent.scale ?? 1.0;
-    } else if (nextEvent != null) {
-      targetY = nextEvent.y!;
-      targetX = nextEvent.x ?? 0.0;
-      targetSc = nextEvent.scale ?? 1.0;
+    // New recordings: page-relative anchor, fitted to THIS screen.
+    final anchored = a.hasViewportAnchor && (b == null || b.hasViewportAnchor)
+        ? _anchoredViewport(a, b, t,
+            fixedScale: _viewportAutoZoomEnabled
+                ? null
+                : _transformationController.value.getMaxScaleOnAxis())
+        : null;
+    if (anchored != null) {
+      targetX = anchored.x;
+      targetY = anchored.y;
+      targetSc = anchored.scale;
+    } else if (b != null) {
+      // Old recordings: raw pixels of the recording device.
+      targetY = a.y! + (b.y! - a.y!) * t;
+      targetX = (a.x ?? 0.0) + ((b.x ?? 0.0) - (a.x ?? 0.0)) * t;
+      final sc1 = a.scale ?? 1.0;
+      final sc2 = b.scale ?? 1.0;
+      targetSc = sc1 + (sc2 - sc1) * t;
     } else {
-      return;
+      targetY = a.y!;
+      targetX = a.x ?? 0.0;
+      targetSc = a.scale ?? 1.0;
     }
 
     final currentMatrix = _transformationController.value;
@@ -2498,7 +2713,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       await _audioPlayer.stop();
       await _audioPlayer.setPlaybackRate(_playbackSpeed);
 
-      if (audioSourcePath.startsWith('http://') || audioSourcePath.startsWith('https://')) {
+      _lectureFromNetwork = audioSourcePath.startsWith('http://') ||
+          audioSourcePath.startsWith('https://');
+      if (_lectureFromNetwork) {
         await _audioPlayer.play(UrlSource(audioSourcePath), position: Duration(milliseconds: initialPositionMs));
       } else {
         await _audioPlayer.play(DeviceFileSource(audioSourcePath), position: Duration(milliseconds: initialPositionMs));
@@ -2530,8 +2747,24 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   bool _isLectureDownloaded(PdfLectureRecording rec) =>
       (rec.localAudioPath ?? '').isNotEmpty;
 
-  /// First tap on a not-yet-downloaded recording: download it (and play it),
-  /// then download the other recordings of this PDF one after another.
+  /// Tap on a lecture's sound icon: plays right away — from the device when
+  /// downloaded, otherwise live from the server while the file downloads in
+  /// the background (ring shows the progress), so the next time it plays
+  /// from the device.
+  void _onLectureIconTap(PdfLectureRecording rec) {
+    unawaited(_playLectureRecording(rec));
+    if (_isLectureDownloaded(rec)) return;
+    if (_isDownloadingAllLectures) {
+      // The queue is busy with another recording: fetch this one now.
+      final file = _lectureAudioFile(rec);
+      if (file != null) unawaited(_downloadLectureAudio(rec, file));
+    } else {
+      unawaited(_downloadAllLectures(rec));
+    }
+  }
+
+  /// Downloads [first], then the other recordings of this PDF one after
+  /// another (playback does not wait for it).
   Future<void> _downloadAllLectures(PdfLectureRecording first) async {
     if (_isDownloadingAllLectures || _lecturesDirPath == null) return;
     _isDownloadingAllLectures = true;
@@ -2542,15 +2775,53 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         if (!mounted) return;
         final file = _lectureAudioFile(rec);
         if (file == null || _isLectureDownloaded(rec)) continue;
-        final ok = await _downloadLectureAudio(rec, file);
-        if (ok && mounted && rec.id == first.id) {
-          final idx = _lectureRecordings.indexWhere((r) => r.id == rec.id);
-          if (idx != -1) await _playLectureRecording(_lectureRecordings[idx]);
-        }
+        await _downloadLectureAudio(rec, file);
       }
     } finally {
       _isDownloadingAllLectures = false;
     }
+  }
+
+  /// Ring around a lecture's audio button while its file downloads; the arc
+  /// follows the downloaded bytes. [child] is returned as is otherwise.
+  Widget _withLectureDownloadRing(
+    PdfLectureRecording rec,
+    Widget child, {
+    required double size,
+    double gap = 3,
+    Color track = const Color(0x337C5CFC),
+  }) {
+    final progress = _lectureDownloadProgress[rec.id];
+    if (progress == null) return child;
+    return SizedBox(
+      width: size,
+      height: size,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: Alignment.center,
+        children: [
+          child,
+          Positioned(
+            left: -gap,
+            top: -gap,
+            right: -gap,
+            bottom: -gap,
+            child: IgnorePointer(
+              child: ValueListenableBuilder<double>(
+                valueListenable: progress,
+                builder: (context, p, _) => CircularProgressIndicator(
+                  value: p >= 0 ? p : null,
+                  strokeWidth: 2.6,
+                  strokeCap: StrokeCap.round,
+                  color: const Color(0xFF7C5CFC),
+                  backgroundColor: track,
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<bool> _downloadLectureAudio(
@@ -2558,10 +2829,15 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (_cachingLectureAudioIds.contains(rec.id) || rec.audioUrl.isEmpty) {
       return false;
     }
+    final progress = ValueNotifier<double>(-1);
     if (mounted) {
-      setState(() => _cachingLectureAudioIds.add(rec.id));
+      setState(() {
+        _cachingLectureAudioIds.add(rec.id);
+        _lectureDownloadProgress[rec.id] = progress;
+      });
     } else {
       _cachingLectureAudioIds.add(rec.id);
+      _lectureDownloadProgress[rec.id] = progress;
     }
     final partFile = File('${targetFile.path}.part');
     final client = HttpClient();
@@ -2570,7 +2846,21 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
           Uri.parse(await CourseStorage.resolveReadUrl(rec.audioUrl)));
       final res = await req.close();
       if (res.statusCode != 200) return false;
-      await res.pipe(partFile.openWrite());
+      // Write chunk by chunk so the ring can follow the downloaded bytes.
+      final total = res.contentLength;
+      if (total > 0) progress.value = 0;
+      final sink = partFile.openWrite();
+      var received = 0;
+      try {
+        await for (final chunk in res) {
+          sink.add(chunk);
+          received += chunk.length;
+          if (total > 0) progress.value = (received / total).clamp(0.0, 1.0);
+        }
+        await sink.flush();
+      } finally {
+        await sink.close();
+      }
       await partFile.rename(targetFile.path);
 
       if (mounted) {
@@ -2585,6 +2875,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
             }
           });
           _rebuildLectureStrokesByPage();
+          await _moveLectureToLocalFile(rec, targetFile.path);
           if (_cacheDirPath != null) {
             final jsonList = _lectureRecordings.map((r) => r.toJson()).toList();
             await File('$_cacheDirPath/lecture_recordings.json')
@@ -2602,7 +2893,37 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     } finally {
       client.close(force: true);
       _cachingLectureAudioIds.remove(rec.id);
+      _lectureDownloadProgress.remove(rec.id);
       if (mounted) setState(() {});
+      // After the ring is gone from the tree.
+      WidgetsBinding.instance.addPostFrameCallback((_) => progress.dispose());
+    }
+  }
+
+  /// [rec] was playing (or paused) live from the server and its file is now
+  /// on the device: go on from the same second with the file, so the rest is
+  /// not downloaded a second time by the player.
+  Future<void> _moveLectureToLocalFile(
+      PdfLectureRecording rec, String path) async {
+    if (!_lectureFromNetwork ||
+        _activeAudioPath != null ||
+        _activeLectureRecording?.id != rec.id) {
+      return;
+    }
+    final playing = _playerState == PlayerState.playing;
+    if (!playing && _playerState != PlayerState.paused) return;
+    try {
+      final at = await _audioPlayer.getCurrentPosition() ?? _currentPosition;
+      _lectureFromNetwork = false;
+      if (playing) {
+        await _audioPlayer.setPlaybackRate(_playbackSpeed);
+        await _audioPlayer.play(DeviceFileSource(path), position: at);
+      } else {
+        await _audioPlayer.setSource(DeviceFileSource(path));
+        await _audioPlayer.seek(at);
+      }
+    } catch (e) {
+      debugPrint('Moving lecture audio to the local file failed: $e');
     }
   }
 
@@ -2614,8 +2935,13 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
     if (_playerState == PlayerState.playing) {
       await _audioPlayer.pause();
-    } else {
+    } else if (_playerState == PlayerState.paused) {
       await _audioPlayer.resume();
+    } else {
+      // Finished (or stopped): the player released the file when it ended
+      // (ReleaseMode.release), so resume() would play nothing. Start again.
+      await _playLectureRecording(rec);
+      return;
     }
     if (mounted) setState(() {});
   }
@@ -2624,7 +2950,11 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (stroke.audioTimeMs == null) return;
     final seekPos = Duration(milliseconds: stroke.audioTimeMs!);
 
-    if (_activeLectureRecording?.id != rec.id) {
+    if (_activeLectureRecording?.id != rec.id ||
+        (_playerState != PlayerState.playing &&
+            _playerState != PlayerState.paused)) {
+      // Another recording, or this one already ended (its file released):
+      // load it again from the stroke's time.
       _playLectureRecording(rec, initialPositionMs: stroke.audioTimeMs!);
     } else {
       _audioPlayer.seek(seekPos);
@@ -2653,8 +2983,16 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         final recId = 'lec_${DateTime.now().millisecondsSinceEpoch}';
         final filePath = '${tempDir.path}/$recId.m4a';
 
+        // Speech: 64 kbps mono sounds the same as the old default
+        // (128 kbps stereo) and is about half the size (~29 MB/hour), so
+        // students download less. Old recordings keep their size.
         await _audioRecorder.start(
-          const RecordConfig(encoder: AudioEncoder.aacLc),
+          const RecordConfig(
+            encoder: AudioEncoder.aacLc,
+            bitRate: 64000,
+            sampleRate: 44100,
+            numChannels: 1,
+          ),
           path: filePath,
         );
 
@@ -2667,6 +3005,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         _recordingPosY = y;
         _recordingStrokes.clear();
         _recordingPointerEvents.clear();
+        _lastRecordedViewportSize = null;
 
         _recordStopwatch = Stopwatch()..start();
         // 3D boxes record their own track (pdf_3d_lecture_tracks).
@@ -3015,10 +3354,15 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     }
   }
 
+  /// Laser size to store in a recorded event (null = default size).
+  double? get _recordedLaserScale =>
+      controller.laserSize == 1.0 ? null : controller.laserSize;
+
   void _onLaserDotMoved(int pageNum, Offset localPos) {
     setState(() {
       _liveLaserDot = localPos;
       _liveLaserPage = pageNum;
+      _liveLaserScale = controller.laserSize;
     });
     if (_isRecordingLecture) {
       final nowMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
@@ -3049,6 +3393,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
           type: PdfPointerType.dot,
           x: roundedPos.dx,
           y: roundedPos.dy,
+          laserScale: _recordedLaserScale,
         ),
       );
     }
@@ -3074,6 +3419,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   void _onLaserTrailStarted(int pageNum, Offset startPos) {
     _trailStartTimeMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
     _currentDrawingTrail = [startPos];
+    _currentTrailScale = controller.laserSize;
+    _liveLaserScale = controller.laserSize;
     _liveLaserDot = startPos;
     _liveLaserPage = pageNum;
     setState(() {});
@@ -3101,6 +3448,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
             startTimeMs: now,
             totalDurationMs: 2000,
             pageNumber: pageNum,
+            scale: _currentTrailScale,
           ),
         );
         _currentDrawingTrail = [];
@@ -3115,6 +3463,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
             points: trailPoints,
             durationMs: 2000,
             drawDurationMs: drawDur,
+            laserScale:
+                _currentTrailScale == 1.0 ? null : _currentTrailScale,
           ),
         );
       }
@@ -3163,30 +3513,34 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => _toggleLecturePlayPause(rec),
-            child: Container(
-              decoration: BoxDecoration(
-                color: const Color(0xFF5B35F5),
-                shape: BoxShape.circle,
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x555B35F5),
-                    blurRadius: 6,
-                    spreadRadius: 1,
-                  ),
-                  BoxShadow(
-                    color: Colors.black26,
-                    blurRadius: 4,
-                    offset: Offset(0, 1.5),
-                  ),
-                ],
-                border: Border.all(color: Colors.white, width: 1.8),
-              ),
-              child: Icon(
-                _playerState == PlayerState.playing
-                    ? Icons.graphic_eq_rounded
-                    : Icons.play_arrow_rounded,
-                color: Colors.white,
-                size: 16,
+            child: _withLectureDownloadRing(
+              rec,
+              size: 34,
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFF5B35F5),
+                  shape: BoxShape.circle,
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x555B35F5),
+                      blurRadius: 6,
+                      spreadRadius: 1,
+                    ),
+                    BoxShadow(
+                      color: Colors.black26,
+                      blurRadius: 4,
+                      offset: Offset(0, 1.5),
+                    ),
+                  ],
+                  border: Border.all(color: Colors.white, width: 1.8),
+                ),
+                child: Icon(
+                  _playerState == PlayerState.playing
+                      ? Icons.graphic_eq_rounded
+                      : Icons.play_arrow_rounded,
+                  color: Colors.white,
+                  size: 16,
+                ),
               ),
             ),
           ),
@@ -3240,7 +3594,10 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                             }
                           }
                         } : null,
-                        child: Container(
+                        child: _withLectureDownloadRing(
+                          rec,
+                          size: 34,
+                          Container(
                           width: 34,
                           height: 34,
                           decoration: BoxDecoration(
@@ -3264,6 +3621,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                             isPlaying ? Icons.graphic_eq_rounded : Icons.play_arrow_rounded,
                             color: Colors.white,
                             size: 16,
+                          ),
                           ),
                         ),
                       ),
@@ -3333,9 +3691,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         message: 'تسجيل صوتي للمحاضر (${_formatDuration(Duration(milliseconds: rec.durationMs))})',
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: () => _isLectureDownloaded(rec)
-              ? _playLectureRecording(rec)
-              : _downloadAllLectures(rec),
+          onTap: () => _onLectureIconTap(rec),
           onLongPress: isAdminOrOwner ? () => _confirmDeleteLectureRecording(rec) : null,
           onPanUpdate: isAdminOrOwner ? (details) {
             setState(() {
@@ -3366,7 +3722,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
             animation: _laserPulseController,
             builder: (context, _) {
               final t = (math.sin(_laserPulseController.value * 2 * math.pi) + 1.0) / 2.0;
-              return Container(
+              // Tapping always plays (live until downloaded); the ring shows
+              // the background download.
+              return _withLectureDownloadRing(
+                rec,
+                size: 34,
+                Container(
                 width: 34,
                 height: 34,
                 decoration: BoxDecoration(
@@ -3387,23 +3748,13 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                     ),
                   ],
                 ),
-                child: Center(
-                  child: _cachingLectureAudioIds.contains(rec.id)
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : Icon(
-                          _isLectureDownloaded(rec)
-                              ? Icons.volume_up_rounded
-                              : Icons.download_rounded,
-                          color: Colors.white,
-                          size: 17,
-                        ),
+                child: const Center(
+                  child: Icon(
+                    Icons.volume_up_rounded,
+                    color: Colors.white,
+                    size: 17,
+                  ),
+                ),
                 ),
               );
             },
@@ -3448,16 +3799,22 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // 1. Play / Pause Button
+              // 1. Play / Pause Button (ring while the file downloads)
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => _toggleLecturePlayPause(rec),
-                child: Padding(
-                  padding: const EdgeInsets.all(2.0),
-                  child: Icon(
-                    isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: 24,
+                child: _withLectureDownloadRing(
+                  rec,
+                  size: 28,
+                  gap: 1,
+                  track: Colors.white12,
+                  Padding(
+                    padding: const EdgeInsets.all(2.0),
+                    child: Icon(
+                      isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 24,
+                    ),
                   ),
                 ),
               ),
@@ -3685,21 +4042,27 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
               const SizedBox(width: 6),
 
-              // 2. Play / Pause Button
+              // 2. Play / Pause Button (ring while the file downloads)
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: () => _toggleLecturePlayPause(rec),
-                child: Container(
-                  width: 32,
-                  height: 32,
-                  decoration: const BoxDecoration(
-                    color: Colors.white12,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(
-                    isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: 20,
+                child: _withLectureDownloadRing(
+                  rec,
+                  size: 32,
+                  gap: 0,
+                  track: Colors.transparent,
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: const BoxDecoration(
+                      color: Colors.white12,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
                   ),
                 ),
               ),
@@ -4447,7 +4810,31 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                       showBrand: true,
                       showAddSlideButton: false,
                       showLaserTool: true,
+                      pdfStyle: true,
+                      menuItemsBuilder: _buildPdfMenuItems,
+                      onMenuSelected: _onPdfMenuSelected,
+                      timerChip: _studyTimerRunning
+                          ? PdfStudyTimerChip(
+                              timer: _studyTimer,
+                              isDark: isDark,
+                              onTap: () =>
+                                  showPdfStudyTimerSheet(context, _studyTimer),
+                            )
+                          : null,
                       isRecordingLecture: _isRecordingLecture,
+                      // Tablets: recording controls live in the header.
+                      recordingBar: _isRecordingLecture && !isSmallPhone
+                          ? PdfLectureRecordingBar(
+                              dense: true,
+                              elapsed: _lectureRecordDuration,
+                              isPaused: _isPausedLecture,
+                              pageNumber: _recordingPageNumber,
+                              isSaving: _isSavingLecture,
+                              onPauseResume: _pauseResumeLectureRecording,
+                              onFinish: _finishAndSaveLectureRecording,
+                              onCancel: _cancelLectureRecording,
+                            )
+                          : null,
                       onRecordLecture: _canManageLectures(provider)
                           ? () {
                               if (_isRecordingLecture) {
@@ -4504,6 +4891,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                         _onStudentManualScrollStarted();
                                       }
                                       ..onUpdate = (delta) {
+                                        if (delta.dy != 0) _lastPanDy = delta.dy;
                                         final currentMatrix =
                                             _transformationController.value;
                                         final translation =
@@ -4518,7 +4906,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                                 viewportHeight, scale);
                                         final horizontalBounds =
                                             _translationBounds(
-                                                pageWidth, viewportWidth, scale);
+                                                _contentWidth(pageWidth), viewportWidth, scale);
 
                                         final double newY = (translation.y +
                                                 delta.dy)
@@ -4542,6 +4930,13 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                         _onStudentManualScrollEnded();
                                         final double velocityY =
                                             velocity.pixelsPerSecond.dy;
+                                        // Moving down onto the practice
+                                        // page: it fills the screen.
+                                        if (_lastPanDy < 0 &&
+                                            velocityY.abs() < 800 &&
+                                            _snapToTrailing()) {
+                                          return;
+                                        }
                                         if (velocityY.abs() > 100) {
                                           final currentMatrix =
                                               _transformationController.value;
@@ -4627,7 +5022,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                                     viewportHeight, scale);
                                             final horizontalBounds =
                                                 _translationBounds(
-                                                    pageWidth, viewportWidth, scale);
+                                                    _contentWidth(pageWidth), viewportWidth, scale);
 
                                             final double newY = (translation.y -
                                                     scrollDeltaY)
@@ -4667,13 +5062,22 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                     onInteractionStart: (details) {
                                       _onStudentManualScrollStarted();
                                     },
+                                    onInteractionUpdate: (details) {
+                                      // Pinch (not a two-finger pan).
+                                      if (details.pointerCount >= 2 &&
+                                          (details.scale - 1).abs() > 0.01) {
+                                        _flashZoomIndicator();
+                                      }
+                                    },
                                     onInteractionEnd: (details) {
                                       _onStudentManualScrollEnded();
                                     },
                                     child: Padding(
                                       key: _contentKey,
-                                      padding: const EdgeInsets.fromLTRB(
-                                          8, 8, 8, 100),
+                                      // With a practice page at the end it
+                                      // fills the screen to the bottom.
+                                      padding: EdgeInsets.fromLTRB(8, 8, 8,
+                                          widget.trailingBuilder != null ? 8 : 100),
                                       child: SizedBox(
                                         width: pageWidth,
                                         child: Column(
@@ -4698,6 +5102,17 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                                 );
                                               }),
                                             ],
+                                            if (widget.trailingBuilder != null &&
+                                                !_isRecordingLecture)
+                                              Padding(
+                                                key: _trailingKey,
+                                                padding: const EdgeInsets.only(
+                                                    top: 18, bottom: 6),
+                                                child: widget.trailingBuilder!(
+                                                    context,
+                                                    pageWidth,
+                                                    viewportHeight - 24),
+                                              ),
                                           ],
                                         ),
                                       ),
@@ -4748,7 +5163,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                             ),
                           ),
                           // Floating Lecture Recording Bar for Admin/Owner
-                          if (_isRecordingLecture)
+                          // (small phones only; tablets show it in the header)
+                          if (_isRecordingLecture && isSmallPhone)
                             Positioned(
                               bottom: 24,
                               left: 0,
@@ -4765,44 +5181,72 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                 ),
                               ),
                             ),
-                          // Course PDFs: "practice this lecture" on the last page.
-                          if (_showPracticeCard)
-                            Positioned(
-                              bottom: 72,
-                              left: 0,
-                              right: 0,
-                              child: Center(
-                                child: Material(
-                                  color: const Color(0xFF6B4EFF),
-                                  borderRadius: BorderRadius.circular(24),
-                                  elevation: 4,
-                                  child: InkWell(
-                                    borderRadius: BorderRadius.circular(24),
-                                    onTap: _openPracticeLinks,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                          horizontal: 18, vertical: 10),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(Icons.quiz_rounded,
-                                              color: Colors.white, size: 20),
-                                          const SizedBox(width: 8),
-                                          Text(
-                                            'تدرّب على هذه المحاضرة (${widget.practiceLinks.length})',
-                                            style: const TextStyle(
-                                              fontFamily: 'Cairo',
-                                              fontWeight: FontWeight.w800,
-                                              color: Colors.white,
-                                            ),
+                          // Pinch-zoom %: shown for a moment, then fades.
+                          Positioned(
+                            bottom: (_isRecordingLecture && isSmallPhone)
+                                ? 100
+                                : 76,
+                            left: 0,
+                            right: 0,
+                            child: IgnorePointer(
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: _zoomIndicatorVisible,
+                                builder: (context, visible, _) =>
+                                    AnimatedOpacity(
+                                  opacity: visible ? 1 : 0,
+                                  duration: Duration(
+                                      milliseconds: visible ? 120 : 350),
+                                  child: AnimatedScale(
+                                    scale: visible ? 1 : 0.92,
+                                    duration:
+                                        const Duration(milliseconds: 160),
+                                    child: Center(
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 14, vertical: 6),
+                                        decoration: BoxDecoration(
+                                          color: isDark
+                                              ? const Color(0xFF242038)
+                                              : Colors.white,
+                                          borderRadius:
+                                              BorderRadius.circular(30),
+                                          border: Border.all(
+                                            color: const Color(0xFF7C5CFC)
+                                                .withValues(alpha: 0.35),
                                           ),
-                                        ],
+                                          boxShadow: const [
+                                            BoxShadow(
+                                                color: Colors.black26,
+                                                blurRadius: 10),
+                                          ],
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(Icons.zoom_in_rounded,
+                                                size: 16,
+                                                color: Color(0xFF7C5CFC)),
+                                            const SizedBox(width: 6),
+                                            Text(
+                                              '${(controller.zoom * 100).round()}%',
+                                              style: TextStyle(
+                                                fontFamily: 'Cairo',
+                                                fontWeight: FontWeight.bold,
+                                                fontSize: 14,
+                                                color: isDark
+                                                    ? Colors.white
+                                                    : Colors.black,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
                             ),
+                          ),
                           // Bottom Page Indicator / Controller
                           if (!_isRecordingLecture)
                             Positioned(
@@ -5045,8 +5489,15 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                   getAudioTimeMs: () => _recordStopwatch?.elapsedMilliseconds ?? 0,
                   onStrokeCompleted: (stroke) {
                     if (_isRecordingLecture) {
+                      // Eraser strokes are kept too: the painter hides the
+                      // strokes they touch from that moment (never draws them).
+                      // A new list each time so the painter's erase cache
+                      // and repaint see the change.
                       setState(() {
-                        _recordingStrokes.putIfAbsent(pageNum, () => []).add(stroke);
+                        _recordingStrokes[pageNum] = [
+                          ...?_recordingStrokes[pageNum],
+                          stroke,
+                        ];
                       });
                     }
                   },
@@ -5096,6 +5547,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                             ? _currentPosition.inMilliseconds
                             : DateTime.now().millisecondsSinceEpoch,
                         currentDrawingTrail: (_liveLaserPage == pageNum) ? _currentDrawingTrail : null,
+                        laserDotScale: _liveLaserScale,
+                        currentTrailScale: _currentTrailScale,
                       ),
                     ),
                   ),
@@ -5655,6 +6108,21 @@ _TranslationBounds _translationBounds(
   return _TranslationBounds(viewportExtent - scaledExtent, 0.0);
 }
 
+/// Pointers that went down inside a scrolling area placed in the PDF (the
+/// course practice page): the PDF does not pan with them.
+class WorkspacePanBlock {
+  WorkspacePanBlock._();
+  static final Set<int> _pointers = {};
+
+  /// Call from a Listener.onPointerDown inside the scrolling area.
+  static void block(int pointer) {
+    _pointers.add(pointer);
+    if (_pointers.length > 20) _pointers.remove(_pointers.first);
+  }
+
+  static bool take(int pointer) => _pointers.remove(pointer);
+}
+
 class WorkspaceScrollGestureRecognizer extends OneSequenceGestureRecognizer {
   WorkspaceScrollGestureRecognizer({
     this.onStart,
@@ -5676,6 +6144,9 @@ class WorkspaceScrollGestureRecognizer extends OneSequenceGestureRecognizer {
 
   @override
   void addPointer(PointerDownEvent event) {
+    // Started inside a scrolling part of the practice page: that part
+    // scrolls, not the PDF.
+    if (WorkspacePanBlock.take(event.pointer)) return;
     if (event.kind == PointerDeviceKind.stylus ||
         event.kind == PointerDeviceKind.invertedStylus ||
         (event.kind == PointerDeviceKind.touch &&

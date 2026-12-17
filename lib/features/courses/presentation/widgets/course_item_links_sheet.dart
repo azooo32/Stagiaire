@@ -4,10 +4,10 @@ import '../../data/courses_repository.dart';
 import '../../domain/course_models.dart';
 import 'course_palette.dart';
 
-/// Manages the "practice this lecture" links of one PDF.
-/// A link opens exactly the linked bank part (whole subject, one title or
-/// one subtitle) for the course's subscribers. Returns true if anything
-/// changed, so the editor reloads.
+/// Manages the MCQ of one PDF (the practice card after its last page).
+/// A link opens exactly the linked bank part (whole subject, one title,
+/// one subtitle, or single picked questions) for the course's subscribers.
+/// Returns true if anything changed, so the editor reloads.
 Future<bool> showCourseItemLinksSheet(
   BuildContext context, {
   required bool dark,
@@ -27,13 +27,14 @@ Future<bool> showCourseItemLinksSheet(
   return changed == true;
 }
 
-enum _Step { list, subject, title, subtitle }
+enum _Step { list, subject, title, subtitle, questions }
 
 class _LinksSheet extends StatefulWidget {
   final bool dark;
   final Course course;
   final CourseItem item;
-  const _LinksSheet({required this.dark, required this.course, required this.item});
+  const _LinksSheet(
+      {required this.dark, required this.course, required this.item});
 
   @override
   State<_LinksSheet> createState() => _LinksSheetState();
@@ -51,6 +52,11 @@ class _LinksSheetState extends State<_LinksSheet> {
   // title name -> its rows (one per subtitle), in bank order
   Map<String, List<BankTitleRow>> _titles = const {};
   String? _title;
+
+  // Picking single questions of [_title] (and [_pickSub] if set).
+  String? _pickSub;
+  List<BankQuestionPick> _picks = const [];
+  final Set<int> _chosen = {};
 
   CoursePalette get pal => CoursePalette(widget.dark);
 
@@ -73,7 +79,7 @@ class _LinksSheetState extends State<_LinksSheet> {
   }
 
   Future<void> _openSubjects() => _run(() async {
-        _subjects = await _repo.fetchStageSubjects(widget.course.stage);
+        _subjects = await _repo.fetchStageSubjects(widget.course.stages);
         _step = _Step.subject;
       });
 
@@ -121,6 +127,44 @@ class _LinksSheetState extends State<_LinksSheet> {
         _step = _Step.list;
       });
 
+  Set<int> get _linkedQuestionIds => {
+        for (final l in _links)
+          if (l.isQuestion && l.questionId != null) l.questionId!
+      };
+
+  Future<void> _openQuestions(String? subTitle) => _run(() async {
+        _pickSub = subTitle;
+        _chosen.clear();
+        _picks = await _repo.fetchBankQuestionList(
+          subjectId: (_subject!['id'] as num).toInt(),
+          title: _title!,
+          subTitle: subTitle,
+        );
+        _step = _Step.questions;
+      });
+
+  Future<void> _saveQuestions() => _run(() async {
+        final subjectId = (_subject!['id'] as num).toInt();
+        var order = _links.length;
+        for (final q in _picks.where((q) => _chosen.contains(q.id))) {
+          final text = q.preview.trim();
+          await _repo.addLink(
+            itemId: widget.item.id,
+            linkType: 'question',
+            subjectId: subjectId,
+            title: _title,
+            subTitle: q.subTitle,
+            questionId: q.id,
+            label: text.length > 90 ? '${text.substring(0, 90)}…' : text,
+            orderIndex: order++,
+          );
+        }
+        _changed = true;
+        _chosen.clear();
+        await _reloadLinks();
+        _step = _Step.list;
+      });
+
   Future<void> _delete(CourseItemLink link) async {
     final ok = await confirmCourseAction(
       context,
@@ -146,6 +190,7 @@ class _LinksSheetState extends State<_LinksSheet> {
         if (didPop) return;
         if (_step != _Step.list) {
           setState(() => _step = switch (_step) {
+                _Step.questions => _Step.subtitle,
                 _Step.subtitle => _Step.title,
                 _Step.title => _Step.subject,
                 _ => _Step.list,
@@ -155,8 +200,8 @@ class _LinksSheetState extends State<_LinksSheet> {
         }
       },
       child: ConstrainedBox(
-        constraints:
-            BoxConstraints(maxHeight: MediaQuery.of(context).size.height * 0.85),
+        constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.85),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -173,7 +218,9 @@ class _LinksSheetState extends State<_LinksSheet> {
                 children: [
                   IconButton(
                     icon: Icon(
-                        _step == _Step.list ? Icons.close_rounded : Icons.arrow_back_rounded,
+                        _step == _Step.list
+                            ? Icons.close_rounded
+                            : Icons.arrow_back_rounded,
                         color: pal.text),
                     onPressed: () => Navigator.maybePop(context),
                   ),
@@ -199,10 +246,11 @@ class _LinksSheetState extends State<_LinksSheet> {
   }
 
   String get _heading => switch (_step) {
-        _Step.list => 'روابط البنك: ${widget.item.title}',
-        _Step.subject => 'اختر المادة (${widget.course.stage})',
+        _Step.list => 'أسئلة MCQ: ${widget.item.title}',
+        _Step.subject => 'اختر المادة (${widget.course.stagesLabel})',
         _Step.title => _subject?['name']?.toString() ?? '',
         _Step.subtitle => _title ?? '',
+        _Step.questions => _pickSub ?? _title ?? '',
       };
 
   Widget _tile({
@@ -233,8 +281,9 @@ class _LinksSheetState extends State<_LinksSheet> {
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
               child: Text(
-                'تظهر هذه الروابط للطالب في نهاية المحاضرة، وتفتح أسئلة الجزء المربوط لمشتركي الكورس مباشرة.',
-                style: pal.style(12.5, weight: FontWeight.w500, color: pal.muted),
+                'تظهر هذه الأسئلة للطالب كبطاقة MCQ بعد آخر صفحة من المحاضرة. اربط مادة أو تايتل أو سب تايتل، أو اختر أسئلة محددة.',
+                style:
+                    pal.style(12.5, weight: FontWeight.w500, color: pal.muted),
               ),
             ),
             if (_links.isEmpty)
@@ -246,7 +295,7 @@ class _LinksSheetState extends State<_LinksSheet> {
               ),
             for (final l in _links)
               _tile(
-                icon: Icons.link_rounded,
+                icon: l.isQuestion ? Icons.quiz_outlined : Icons.link_rounded,
                 title: l.display,
                 trailing: IconButton(
                   icon: const Icon(Icons.delete_outline_rounded,
@@ -259,7 +308,8 @@ class _LinksSheetState extends State<_LinksSheet> {
               child: OutlinedButton.icon(
                 onPressed: _busy ? null : _openSubjects,
                 icon: const Icon(Icons.add_link_rounded),
-                label: Text('إضافة رابط', style: pal.style(14, color: CoursePalette.primary)),
+                label: Text('إضافة أسئلة',
+                    style: pal.style(14, color: CoursePalette.primary)),
               ),
             ),
           ],
@@ -269,7 +319,7 @@ class _LinksSheetState extends State<_LinksSheet> {
         if (_subjects.isEmpty) {
           return Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('لا توجد بنوك لمرحلة ${widget.course.stage}',
+            child: Text('لا توجد بنوك لمرحلة ${widget.course.stagesLabel}',
                 style: pal.style(13, color: pal.muted)),
           );
         }
@@ -338,6 +388,13 @@ class _LinksSheetState extends State<_LinksSheet> {
                 titleRowId: rows.isEmpty ? null : rows.first.id,
               ),
             ),
+            _tile(
+              icon: Icons.checklist_rounded,
+              title: 'اختيار أسئلة محددة من التايتل',
+              subtitle: 'تختار الأسئلة واحداً واحداً',
+              onTap: () => _openQuestions(null),
+              trailing: const Icon(Icons.chevron_left_rounded),
+            ),
             if (subs.isNotEmpty) const Divider(height: 1),
             for (final r in subs)
               _tile(
@@ -350,9 +407,83 @@ class _LinksSheetState extends State<_LinksSheet> {
                   subTitle: r.subTitle,
                   titleRowId: r.id,
                 ),
+                // Pick single questions of this subtitle instead.
+                trailing: IconButton(
+                  tooltip: 'اختيار أسئلة محددة',
+                  icon: const Icon(Icons.checklist_rounded),
+                  color: CoursePalette.primary,
+                  onPressed: _busy ? null : () => _openQuestions(r.subTitle),
+                ),
               ),
           ],
         );
+
+      case _Step.questions:
+        final linked = _linkedQuestionIds;
+        if (_picks.isEmpty) {
+          return Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text('لا توجد أسئلة هنا',
+                style: pal.style(13, color: pal.muted)),
+          );
+        }
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          Flexible(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                for (final q in _picks)
+                  CheckboxListTile(
+                    value: linked.contains(q.id) || _chosen.contains(q.id),
+                    onChanged: linked.contains(q.id) || _busy
+                        ? null
+                        : (v) => setState(() => v == true
+                            ? _chosen.add(q.id)
+                            : _chosen.remove(q.id)),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: Text(q.preview,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        textDirection: TextDirection.ltr,
+                        style: pal.style(13, weight: FontWeight.w500)),
+                    subtitle: Text(
+                      [
+                        if (linked.contains(q.id)) 'مضاف مسبقاً',
+                        if ((q.subTitle ?? '').trim().isNotEmpty) q.subTitle!,
+                        if ((q.source ?? '').trim().isNotEmpty) q.source!,
+                      ].join('  ·  '),
+                      style: pal.style(12, color: pal.muted),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: CoursePalette.primary,
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                  onPressed: _chosen.isEmpty || _busy ? null : _saveQuestions,
+                  child: Text(
+                    _chosen.isEmpty
+                        ? 'اختر سؤالاً واحداً على الأقل'
+                        : 'إضافة ${_chosen.length} سؤال',
+                    style: const TextStyle(
+                        fontFamily: 'Cairo', fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ]);
     }
   }
 }

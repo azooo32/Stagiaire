@@ -577,8 +577,20 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
     }
   }
 
+  /// PDF title taken from the picked file's name (without .pdf). Can be
+  /// renamed later from the station list.
+  String _titleFromPdfName(String? fileName) {
+    var name = (fileName ?? '').trim();
+    final dot = name.toLowerCase().lastIndexOf('.pdf');
+    if (dot > 0) name = name.substring(0, dot);
+    try {
+      name = Uri.decodeComponent(name);
+    } catch (_) {}
+    name = name.trim();
+    return name.isEmpty ? 'ملف PDF' : name;
+  }
+
   Future<void> _addNewPdfDialog() async {
-    final titleController = TextEditingController();
     String? selectedFilePath;
     String? selectedFileName;
     int? selectedFileSize;
@@ -603,15 +615,6 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (!isUploading) ...[
-                    TextField(
-                      controller: titleController,
-                      decoration: const InputDecoration(
-                        labelText: 'عنوان المستند',
-                        border: OutlineInputBorder(),
-                      ),
-                      style: const TextStyle(fontFamily: 'Cairo'),
-                    ),
-                    const SizedBox(height: 16),
                     ElevatedButton.icon(
                       onPressed: () async {
                         try {
@@ -675,7 +678,7 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                     ],
                   ] else ...[
                     Text(
-                      titleController.text.trim(),
+                      _titleFromPdfName(selectedFileName),
                       style: const TextStyle(
                         fontFamily: 'Cairo',
                         fontWeight: FontWeight.bold,
@@ -713,10 +716,9 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                   ),
                   ElevatedButton(
                     onPressed: () async {
-                      final title = titleController.text.trim();
-                      if (title.isEmpty || selectedFilePath == null) {
+                      if (selectedFilePath == null) {
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('يرجى كتابة عنوان واختيار ملف PDF')),
+                          const SnackBar(content: Text('يرجى اختيار ملف PDF')),
                         );
                         return;
                       }
@@ -728,7 +730,7 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                       try {
                         await _repository.createPdfSlide(
                           stationId: widget.stationDbId ?? '',
-                          title: title,
+                          title: _titleFromPdfName(selectedFileName),
                           pdfPath: selectedFilePath!,
                         );
 
@@ -1132,13 +1134,19 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
             );
           }
 
+          final pdfSub =
+              pdfSlide.subtitle.isEmpty ? 'مستند PDF' : pdfSlide.subtitle;
           return Card(
             margin: const EdgeInsets.only(bottom: 12),
             color: isDark ? const Color(0xFF242038) : Colors.white,
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             elevation: 2,
-            child: ListTile(
+            // As in the course lecture list: icon and name on the left,
+            // the buttons on the right.
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: ListTile(
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               leading: Container(
@@ -1156,6 +1164,8 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
               ),
               title: Text(
                 pdfSlide.title,
+                textDirection: _dirOf(pdfSlide.title),
+                textAlign: _alignOf(pdfSlide.title),
                 style: TextStyle(
                   fontFamily: 'Cairo',
                   fontWeight: FontWeight.bold,
@@ -1164,7 +1174,10 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                 ),
               ),
               subtitle: Text(
-                pdfSlide.subtitle.isEmpty ? 'مستند PDF' : pdfSlide.subtitle,
+                pdfSub,
+                textDirection: _dirOf(pdfSub),
+                // Same side as the name above it.
+                textAlign: _alignOf(pdfSlide.title),
                 style: const TextStyle(
                   fontFamily: 'Cairo',
                   color: Colors.grey,
@@ -1189,6 +1202,7 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                 }
               },
             ),
+            ),
           );
         } else {
           // Slide Subtitle Group
@@ -1201,7 +1215,9 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             elevation: 2,
-            child: ListTile(
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: ListTile(
               contentPadding:
                   const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               leading: Container(
@@ -1219,6 +1235,8 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
               ),
               title: Text(
                 sub,
+                textDirection: _dirOf(sub),
+                textAlign: _alignOf(sub),
                 style: TextStyle(
                   fontFamily: 'Cairo',
                   fontWeight: FontWeight.bold,
@@ -1228,6 +1246,8 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
               ),
               subtitle: Text(
                 '$count شرائح متوفرة',
+                textDirection: TextDirection.rtl,
+                textAlign: _alignOf(sub),
                 style: const TextStyle(
                   fontFamily: 'Cairo',
                   color: Colors.grey,
@@ -1238,11 +1258,29 @@ class _StationSubtitlesScreenState extends State<StationSubtitlesScreen> {
                   size: 16, color: brandColor),
               onTap: () => _openSlideWorkspace(sub),
             ),
+            ),
           );
         }
       },
     );
   }
+
+  /// Right-to-left for Arabic names, left-to-right for English ones.
+  static TextDirection _dirOf(String text) {
+    for (final r in text.runes) {
+      if ((r >= 0x0590 && r <= 0x08FF) || (r >= 0xFB1D && r <= 0xFEFC)) {
+        return TextDirection.rtl;
+      }
+      if ((r >= 0x41 && r <= 0x5A) || (r >= 0x61 && r <= 0x7A)) {
+        return TextDirection.ltr;
+      }
+    }
+    return TextDirection.ltr;
+  }
+
+  /// English names from the left (next to the icon), Arabic from the right.
+  static TextAlign _alignOf(String text) =>
+      _dirOf(text) == TextDirection.rtl ? TextAlign.right : TextAlign.left;
 
   Widget _buildDownloadProgressWidget(Color brandColor, double progress, bool isDark) {
     final faintColor = isDark
