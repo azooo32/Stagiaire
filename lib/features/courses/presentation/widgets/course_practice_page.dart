@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
 
 import '../../../../core/models/question.dart';
@@ -8,6 +9,7 @@ import '../../../../core/theme/colors.dart';
 import '../../../../core/widgets/formatted_explanation.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart'
     show CachedQuestionImage;
+import '../../../practice/presentation/widgets/question_highlights.dart';
 import '../../../reports/presentation/widgets/submit_report_dialog.dart';
 import '../../../slide_workspace/presentation/screens/pdf_workspace_screen.dart'
     show WorkspacePanBlock;
@@ -176,6 +178,34 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
 
   final Map<int, List<Map<String, dynamic>>> _images = {};
   final Set<int> _loadingImages = {};
+
+  // Highlight / eraser, as on the questions page: drag over the question
+  // to paint it yellow; with the eraser, touch a highlight to remove it.
+  // Saved per question, so the bank shows the same highlights.
+  bool _highlightMode = false;
+  bool _eraserMode = false;
+
+  void _toggleMode({required bool highlight}) {
+    setState(() {
+      if (highlight) {
+        _highlightMode = !_highlightMode;
+        if (_highlightMode) _eraserMode = false;
+      } else {
+        _eraserMode = !_eraserMode;
+        if (_eraserMode) _highlightMode = false;
+      }
+    });
+    final on = highlight ? _highlightMode : _eraserMode;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(
+        highlight
+            ? (on ? 'تم تفعيل وضع التظليل' : 'تم إلغاء وضع التظليل')
+            : (on ? 'الممحاة مفعلة: المس التظليل لحذفه' : 'تم إلغاء وضع الممحاة'),
+        style: const TextStyle(fontFamily: 'Cairo'),
+      ),
+      duration: const Duration(milliseconds: 800),
+    ));
+  }
 
   @override
   void initState() {
@@ -476,6 +506,24 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
                       ? () => setState(() => _fontIndex++)
                       : null,
                   tip: 'تكبير الخط'),
+              _modeTool(
+                active: _highlightMode,
+                activeColor: const Color(0xFFF59E0B),
+                tip: 'تظليل',
+                onTap: () => _toggleMode(highlight: true),
+                child: Icon(Icons.border_color,
+                    size: 16,
+                    color: Colors.white
+                        .withValues(alpha: _highlightMode ? 1 : 0.9)),
+              ),
+              _modeTool(
+                active: _eraserMode,
+                activeColor: const Color(0xFFEF4444),
+                tip: 'ممحاة التظليل',
+                onTap: () => _toggleMode(highlight: false),
+                child: FaIcon(FontAwesomeIcons.eraser,
+                    size: 14, color: Colors.white.withValues(alpha: 0.9)),
+              ),
               tool(fav ? Icons.bookmark : Icons.bookmark_border,
                   () => provider.toggleFavorite(q.id),
                   tip: 'المفضلة',
@@ -508,28 +556,71 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
                   ]),
                 ),
               ),
-              const Spacer(),
-              // Source of the question.
-              if ((q.ref ?? '').trim().isNotEmpty)
-                Container(
-                  constraints: const BoxConstraints(maxWidth: 120),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.2),
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  child: Text(q.ref!.trim().toUpperCase(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: _cairo(12,
-                          weight: FontWeight.w700, color: Colors.white)),
+              // Source of the question: takes the room left by the tools
+              // and shortens itself (…) on narrow phones.
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: (q.ref ?? '').trim().isEmpty
+                      ? const SizedBox.shrink()
+                      : Container(
+                          constraints: const BoxConstraints(maxWidth: 120),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(q.ref!.trim().toUpperCase(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: _cairo(12,
+                                  weight: FontWeight.w700,
+                                  color: Colors.white)),
+                        ),
                 ),
+              ),
             ]),
           ),
       ]),
     );
   }
+
+  /// Round on/off tool of the header (highlight, eraser), as on the
+  /// questions page: filled with [activeColor] while on.
+  Widget _modeTool({
+    required bool active,
+    required Color activeColor,
+    required String tip,
+    required VoidCallback onTap,
+    required Widget child,
+  }) =>
+      Tooltip(
+        message: tip,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(6),
+            child: Container(
+              width: 28,
+              height: 28,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: active ? activeColor : Colors.transparent,
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: active
+                      ? activeColor
+                      : Colors.white.withValues(alpha: 0.3),
+                  width: 1.5,
+                ),
+              ),
+              child: child,
+            ),
+          ),
+        ),
+      );
 
   Widget _sheet(Question? q) {
     if (_loading) {
@@ -543,13 +634,17 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
       return _message(
           Icons.inbox_outlined, 'لا توجد أسئلة متاحة لهذه المحاضرة حالياً.');
     }
+    final brushing = _highlightMode || _eraserMode;
     return GestureDetector(
-      // Swipe sideways for the next / previous question.
-      onHorizontalDragEnd: (d) {
-        final v = d.primaryVelocity ?? 0;
-        if (v.abs() < 300) return;
-        _go(v < 0 ? 1 : -1);
-      },
+      // Swipe sideways for the next / previous question (off while
+      // highlighting or erasing: the drag paints / erases instead).
+      onHorizontalDragEnd: brushing
+          ? null
+          : (d) {
+              final v = d.primaryVelocity ?? 0;
+              if (v.abs() < 300) return;
+              _go(v < 0 ? 1 : -1);
+            },
       child: SingleChildScrollView(
         controller: _scroll,
         physics: const BouncingScrollPhysics(),
@@ -638,9 +733,7 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text(q.text,
-                    textAlign: TextAlign.justify,
-                    style: _cairo(_fs).copyWith(height: 1.5)),
+                _questionText(q),
                 for (final url in questionImgs)
                   Padding(
                     padding: const EdgeInsets.only(top: 10),
@@ -654,6 +747,44 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
           if (q.isSolved) _explanation(q, explanationImgs),
         ],
       ),
+    );
+  }
+
+  /// The question with its highlights; while highlighting or erasing, a
+  /// drag over it paints or removes highlight (whole words).
+  Widget _questionText(Question q) {
+    final provider = Provider.of<AppProvider>(context);
+    final highlights = provider.getQuestionHighlights(q.id);
+    Widget text(List<String> extra) => QuestionHighlights.richText(
+          q.text,
+          [...highlights, ...extra],
+          _fs,
+          textColor: _text,
+          textAlign: TextAlign.justify,
+          isSelectable: false,
+        );
+    if (!_highlightMode && !_eraserMode) return text(const []);
+    return BrushSelectableText(
+      text: q.text,
+      previewEnabled: _highlightMode,
+      encodeRange: QuestionHighlights.encode,
+      onCommit: (start, end) {
+        final selected = TextFormatRange(start: start, end: end, text: '');
+        if (_highlightMode) {
+          QuestionHighlights.save(provider,
+              questionId: q.id,
+              text: q.text,
+              highlights: highlights,
+              selected: selected);
+        } else {
+          QuestionHighlights.erase(provider,
+              questionId: q.id,
+              text: q.text,
+              highlights: highlights,
+              selected: selected);
+        }
+      },
+      builder: text,
     );
   }
 
@@ -704,6 +835,8 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
       bar = border;
     }
     final pct = solved ? q.answersDistribution[i]?.percent : null;
+    final optionHighlights = Provider.of<AppProvider>(context)
+        .getQuestionHighlights(q.id, elementType: 'option', optionIndex: i);
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Material(
@@ -746,9 +879,13 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: Text(q.options[i],
-                          style:
-                              _cairo(_fs - 1, color: fg).copyWith(height: 1.4)),
+                      child: optionHighlights.isEmpty
+                          ? Text(q.options[i],
+                              style: _cairo(_fs - 1, color: fg)
+                                  .copyWith(height: 1.4))
+                          : QuestionHighlights.richText(
+                              q.options[i], optionHighlights, _fs - 1,
+                              textColor: fg, isSelectable: false),
                     ),
                     if (pct != null) ...[
                       const SizedBox(width: 8),

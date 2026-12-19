@@ -8,6 +8,7 @@ import '../../../../core/providers/app_provider.dart';
 import '../../../../core/utils/connectivity_helper.dart';
 import '../../data/exam_repository.dart';
 import '../../domain/exam_models.dart';
+import '../../domain/exam_picker.dart';
 import '../widgets/exam_palette.dart';
 import 'exam_screen.dart';
 
@@ -42,6 +43,13 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
   bool _countTouched = false;
   bool _online = true;
   bool _starting = false;
+  bool _focusMistakes = false;
+
+  /// Earlier exams of this subject (repeats and mistakes come from here).
+  late final List<ExamSession> _history;
+
+  /// Questions whose latest exam answer was wrong or empty.
+  late final Set<int> _mistakeIds;
 
   List<Question> get _all => widget.questions;
 
@@ -59,6 +67,8 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
     super.initState();
     _sources = _all.map(_srcOf).toSet();
     _topicKeys = _all.map(_key).toSet();
+    _history = _repo.listForSubject(widget.subjectName);
+    _mistakeIds = ExamPicker.latestMistakes(_history, _all);
     _normalize();
     _checkOnline();
   }
@@ -66,34 +76,17 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
   Future<void> _checkOnline() async {
     final online = await hasInternetConnection();
     if (!mounted) return;
-    setState(() {
-      _online = online;
-      _normalize();
-    });
-    if (online) {
-      // Remember which questions have images so an offline exam can skip
-      // those whose pictures are not stored on the device.
-      unawaited(_repo.refreshImageQuestionIds(
-          widget.subjectName, _all.map((q) => q.id).toList()));
-    }
+    setState(() => _online = online);
   }
 
   // ── Pool ────────────────────────────────────────────────────────────────
 
-  /// Questions matching the chosen sources and topics.
-  List<Question> get _matching => _all
+  /// Questions matching the chosen sources and topics. Images never exclude
+  /// a question: they load when the question opens, as in practice.
+  List<Question> get _pool => _all
       .where((q) =>
           _sources.contains(_srcOf(q)) && _topicKeys.contains(_key(q)))
       .toList();
-
-  /// Matching questions that can be used right now (offline: no missing images).
-  List<Question> get _pool => _online
-      ? _matching
-      : _matching
-          .where((q) => !_repo.missesImageOffline(widget.subjectName, q.id))
-          .toList();
-
-  int get _excludedOffline => _matching.length - _pool.length;
 
   int _defaultMinutes(int count) {
     final rounded = ((count + 4) ~/ 5) * 5;
@@ -124,17 +117,18 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
 
   Future<void> _start() async {
     if (_starting) return;
-    final pool = _pool.toList()..shuffle();
+    final pool = _pool;
     if (pool.isEmpty || _count < 1) return;
-    final chosen = pool.take(_count).toList();
+    final chosen = ExamPicker.pick(
+      pool: pool,
+      count: _count,
+      history: _history,
+      topicOf: _topicOf,
+      focusMistakes: _focusMistakes,
+    );
     final ids = chosen.map((q) => q.id).toList();
 
     setState(() => _starting = true);
-    final online = await hasInternetConnection();
-    if (online && mounted) await _prefetchWithDialog(ids);
-    if (!mounted) return;
-
-    // The clock starts after the preparation, so waiting costs no exam time.
     final exam = ExamSession(
       id: ExamSession.newId(),
       userId: _repo.userId,
@@ -146,7 +140,8 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
         if (_nameCtl.text.trim().isNotEmpty) 'name': _nameCtl.text.trim(),
         'sources': _sources.toList(),
         'topics': _topicKeys.map((k) => k.replaceAll(_sep, ' / ')).toList(),
-        'pool_size': _matching.length,
+        'pool_size': pool.length,
+        if (_focusMistakes) 'focus_mistakes': true,
       },
     );
     await _repo.save(exam);
@@ -159,72 +154,6 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
     ));
   }
 
-  Future<void> _prefetchWithDialog(List<int> ids) async {
-    // Only questions known to have a picture need the download; when that
-    // list was never fetched, every chosen question is checked.
-    final known = _repo.imageQuestionIds(widget.subjectName);
-    final toFetch = known.isEmpty ? ids : ids.where(known.contains).toList();
-    if (toFetch.isEmpty) return;
-
-    final progress = ValueNotifier<double>(0);
-    final skip = Completer<void>();
-    final pal = ExamPalette(context.read<AppProvider>().isDarkTheme);
-
-    unawaited(showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => PopScope(
-        canPop: false,
-        child: Directionality(
-          textDirection: TextDirection.rtl,
-          child: AlertDialog(
-            backgroundColor: pal.card,
-            title: Text('جاري تجهيز الاختبار',
-                style: pal.style(16, weight: FontWeight.w800)),
-            content: ValueListenableBuilder<double>(
-              valueListenable: progress,
-              builder: (_, value, __) => Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('نحفظ صور الأسئلة ليعمل الاختبار بدون إنترنت',
-                      style: pal.style(13, color: pal.muted)),
-                  const SizedBox(height: 16),
-                  LinearProgressIndicator(
-                    value: value == 0 ? null : value,
-                    color: ExamPalette.primary,
-                    backgroundColor: pal.idle,
-                  ),
-                ],
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () {
-                  if (!skip.isCompleted) skip.complete();
-                },
-                child: Text('تخطي', style: pal.style(14)),
-              ),
-            ],
-          ),
-        ),
-      ),
-    ));
-
-    // Never keep the student waiting more than a minute.
-    final guard = Timer(const Duration(seconds: 60), () {
-      if (!skip.isCompleted) skip.complete();
-    });
-    try {
-      await Future.any([
-        _repo.prefetchImages(toFetch,
-            onProgress: (done, total) => progress.value = done / total),
-        skip.future,
-      ]);
-    } catch (_) {}
-    guard.cancel();
-    if (mounted) Navigator.of(context, rootNavigator: true).pop();
-  }
-
   // ── Widgets ─────────────────────────────────────────────────────────────
 
   Widget _section(ExamPalette pal, String title, Widget child,
@@ -235,6 +164,7 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
       'عدد الأسئلة' => Icons.format_list_numbered_rounded,
       'وقت الاختبار' => Icons.timer_rounded,
       'اسم الاختبار' => Icons.edit_rounded,
+      'ركّز على أخطائي' => Icons.replay_rounded,
       _ => Icons.tune_rounded,
     };
     return Container(
@@ -466,6 +396,31 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
     ]);
   }
 
+  /// "ركّز على أخطائي": put earlier mistakes (inside the current choice of
+  /// sources and topics) first. Off when there are none.
+  Widget _focusSection(ExamPalette pal) {
+    final available = _pool.where((q) => _mistakeIds.contains(q.id)).length;
+    final on = _focusMistakes && available > 0;
+    return _section(
+      pal,
+      'ركّز على أخطائي',
+      Text(
+        available > 0
+            ? '$available سؤالاً أخطأت فيها أو تركتها في اختباراتك السابقة. عند التشغيل تأتي أولاً، ويكمل الباقي من أسئلة أخرى.'
+            : 'لا توجد أخطاء سابقة ضمن المصادر والمواضيع المختارة.',
+        style: pal.style(12.5, color: pal.muted),
+      ),
+      trailing: Switch(
+        value: on,
+        activeThumbColor: Colors.white,
+        activeTrackColor: ExamPalette.primary,
+        onChanged: available > 0
+            ? (v) => setState(() => _focusMistakes = v)
+            : null,
+      ),
+    );
+  }
+
   Widget _stepper(ExamPalette pal,
       {required int value,
       required String unit,
@@ -653,9 +608,7 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              _excludedOffline > 0
-                                  ? 'أنت غير متصل. استُبعد $_excludedOffline سؤالاً لأن صورها غير محفوظة على الجهاز. يمكنك المتابعة بباقي الأسئلة.'
-                                  : 'أنت غير متصل. يمكنك المتابعة بالأسئلة المحفوظة على الجهاز.',
+                              'أنت غير متصل. يمكنك بدء الاختبار، لكن الصور التي لم تُفتح من قبل لن تظهر حتى يعود الاتصال.',
                               style: pal.style(12, weight: FontWeight.w600),
                             ),
                           ),
@@ -664,6 +617,7 @@ class _ExamSetupScreenState extends State<ExamSetupScreen> {
                     _nameSection(pal),
                     _sourcesSection(pal),
                     _topicsSection(pal),
+                    _focusSection(pal),
                     _countSection(pal),
                     _timeSection(pal),
                   ],

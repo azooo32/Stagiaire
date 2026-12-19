@@ -25,6 +25,7 @@ import 'package:record/record.dart';
 import '../../../../core/providers/app_provider.dart';
 import '../../../../core/widgets/app_loader.dart';
 import '../../data/slide_workspace_repository.dart';
+import '../../data/lecture_audio_joiner.dart';
 import '../../domain/entities/slide_workspace_models.dart';
 import '../../../../core/services/pdf_sound_parser.dart';
 import '../../../../core/services/pdf_storage_service.dart';
@@ -32,10 +33,12 @@ import '../../../../core/services/pdf_annotation_parser.dart';
 import '../../../../core/services/image_cache_service.dart';
 import '../controllers/slide_workspace_controller.dart';
 import '../widgets/workspace_top_toolbar.dart';
+import '../widgets/pdf_page_thumbs_panel.dart';
 import '../widgets/workspace_object_renderers.dart';
 import '../widgets/stagiaire_slide_painters.dart';
 import '../widgets/pdf_lecture_painters.dart';
 import '../widgets/pdf_lecture_recording_bar.dart';
+import '../widgets/lecture_rewind_sheet.dart';
 import '../widgets/pdf_study_timer.dart';
 import '../widgets/pdf_text_layer.dart';
 import '../../../../core/services/capacitive_stylus_service.dart';
@@ -175,6 +178,34 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   Duration _lectureRecordDuration = Duration.zero;
   Stopwatch? _recordStopwatch;
   Timer? _recordTimer;
+
+  // ── Going back in a recording before saving ("رجوع") ──────────────────────
+  // The audio is kept as parts: going back closes the current file, and the
+  // next "continue" starts a new one. On save the parts are joined (each cut
+  // where the lecturer went back) by native code, see LectureAudioJoiner.
+  static const RecordConfig _kLectureRecordConfig = RecordConfig(
+    // Speech: 64 kbps mono sounds the same as the old default (128 kbps
+    // stereo) and is about half the size (~29 MB/hour), so students
+    // download less. Old recordings keep their size.
+    encoder: AudioEncoder.aacLc,
+    bitRate: 64000,
+    sampleRate: 44100,
+    numChannels: 1,
+  );
+  final List<LectureRecordingPart> _recordSegments = [];
+
+  /// Lecture time when the current stopwatch started (moves on "رجوع").
+  int _recordOffsetMs = 0;
+
+  /// The recorder is writing a file now (running or paused).
+  bool _segmentOpen = false;
+
+  /// Lecture time where the open file starts.
+  int _segmentStartMs = 0;
+
+  /// Lecture time now: everything recorded (pen, laser, view, 3D) uses it.
+  int get _recordNowMs =>
+      _recordOffsetMs + (_recordStopwatch?.elapsedMilliseconds ?? 0);
   int _recordingPageNumber = 1;
   double _recordingPosX = 0.0;
   double _recordingPosY = 0.0;
@@ -313,6 +344,128 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   bool _studyTimerRunning = false;
   final ValueNotifier<bool> _zoomIndicatorVisible = ValueNotifier(false);
   Timer? _zoomIndicatorTimer;
+
+  // ── Page flip button & scroll bar (right side) ───────────────────────────
+  // Bottom-right corner: a small fixed vertical button (▲ page/total ▼);
+  // it never moves, only the number changes. Right edge: a thin track with
+  // a purple thumb that follows the scroll and can be dragged up and down.
+  // Both show while the user scrolls, fade once the view rests for a
+  // moment, and fade at once when the user starts writing. Phones with the
+  // pen tool cannot scroll by finger, so there the flip button comes back
+  // once the pen has rested (it is the only way to flip pages).
+  static const double _kFlipButtonHeight = 88;
+  static const Duration _kScrollUiLinger = Duration(milliseconds: 2500);
+
+  /// (how far down the document the view is 0..1, viewport / content 0..1).
+  final ValueNotifier<(double, double)> _scrollMetrics =
+      ValueNotifier((0.0, 1.0));
+  final ValueNotifier<bool> _scrollUiVisible = ValueNotifier(false);
+  final ValueNotifier<bool> _penResting = ValueNotifier(true);
+  Timer? _scrollUiTimer;
+  Timer? _penRestTimer;
+  bool _inkDown = false;
+  bool _draggingScrollBar = false;
+  double _scrollDragFraction = 0;
+
+  // ── Page thumbnails panel (button next to "⋮") ───────────────────────────
+  // Small pages in a scrollable column on the right; tap one to go there.
+  // A thumbnail is the page image already on disk (shrunk when decoded), or
+  // a small render made just for the panel and kept in memory.
+  bool _showPageThumbs = false;
+  final ScrollController _thumbScroll = ScrollController();
+  final Map<int, Future<ImageProvider?>> _thumbJobs = {};
+
+  void _togglePageThumbs() {
+    setState(() => _showPageThumbs = !_showPageThumbs);
+    if (!_showPageThumbs) return;
+    // Open on the current page.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_thumbScroll.hasClients) return;
+      final extent = PdfPageThumbsPanel.extentFor(
+          PdfPageThumbsPanel.widthFor(context));
+      final pos = _thumbScroll.position;
+      final target = PdfPageThumbsPanel.topPadding +
+          _currentPageIndex * extent -
+          (pos.viewportDimension - extent) / 2;
+      _thumbScroll.jumpTo(target.clamp(0.0, pos.maxScrollExtent).toDouble());
+    });
+  }
+
+  Future<ImageProvider?> _thumbFor(int pageNum, int px) =>
+      _thumbJobs.putIfAbsent(pageNum, () => _loadThumb(pageNum, px));
+
+  Future<ImageProvider?> _loadThumb(int pageNum, int px) async {
+    final dir = _cacheDirPath;
+    final doc = _pdfDocument;
+    if (dir == null || doc == null) return null;
+    try {
+      final file = File('$dir/page_$pageNum.jpg');
+      if (await file.exists() && await file.length() > 0) {
+        return ResizeImage(FileImage(file), width: px);
+      }
+      final page = await doc.getPage(pageNum);
+      try {
+        _pageSizes.putIfAbsent(pageNum, () => Size(page.width, page.height));
+        final img = await page.render(
+          width: px.toDouble(),
+          height: px * page.height / page.width,
+          format: PdfPageImageFormat.jpeg,
+          backgroundColor: '#FFFFFF',
+          quality: 80,
+        );
+        if (img == null || img.bytes.isEmpty) throw StateError('empty');
+        return MemoryImage(img.bytes);
+      } finally {
+        await page.close();
+      }
+    } catch (e) {
+      debugPrint('Thumbnail $pageNum failed: $e');
+      _thumbJobs.remove(pageNum); // try again next time it shows
+      return null;
+    }
+  }
+
+  void _showScrollUi() {
+    if (_inkDown) return;
+    _scrollUiVisible.value = true;
+    _scrollUiTimer?.cancel();
+    if (_draggingScrollBar) return;
+    _scrollUiTimer = Timer(_kScrollUiLinger, () {
+      if (mounted) _scrollUiVisible.value = false;
+    });
+  }
+
+  void _onInkDown() {
+    _inkDown = true;
+    _scrollUiTimer?.cancel();
+    _penRestTimer?.cancel();
+    _scrollUiVisible.value = false;
+    _penResting.value = false;
+  }
+
+  void _onInkUp() {
+    if (!_inkDown) return;
+    _inkDown = false;
+    _penRestTimer?.cancel();
+    _penRestTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) _penResting.value = true;
+    });
+  }
+
+  /// Moves the view so [fraction] of the document (0 top, 1 bottom) is
+  /// reached; same scroll the finger does, the page number follows.
+  void _scrollToFraction(double fraction) {
+    if (_lastViewportHeight <= 0 || _lastPageWidth <= 0) return;
+    final m = _transformationController.value;
+    final scale = m.getMaxScaleOnAxis();
+    final vb = _translationBounds(
+        _contentHeight(_lastPageWidth), _lastViewportHeight, scale);
+    final t = m.getTranslation();
+    final y = vb.max - fraction.clamp(0.0, 1.0) * (vb.max - vb.min);
+    _flingAnimationController.stop();
+    _transformationController.value = Matrix4.copy(m)
+      ..setTranslationRaw(t.x, y, t.z);
+  }
 
   void _onStudyTimerChanged() {
     if (!mounted || _studyTimer.isRunning == _studyTimerRunning) return;
@@ -550,6 +703,22 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         _transformationController.value = constrained;
         return;
       }
+
+      // Scroll bar + flip button: follow the scroll and show while moving
+      // (not while the pen is on the page).
+      final range = verticalBounds.max - verticalBounds.min;
+      final shown = contentHeight * scale;
+      _scrollMetrics.value = (
+        range > 0.5
+            ? ((verticalBounds.max - translation.y) / range)
+                .clamp(0.0, 1.0)
+                .toDouble()
+            : 0.0,
+        shown > 0
+            ? (_lastViewportHeight / shown).clamp(0.0, 1.0).toDouble()
+            : 1.0,
+      );
+      _showScrollUi();
 
       _updateCurrentPageFromTranslation(translation.y, scale);
     }
@@ -1763,6 +1932,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       ..dispose();
     _zoomIndicatorTimer?.cancel();
     _zoomIndicatorVisible.dispose();
+    _thumbScroll.dispose();
+    _scrollUiTimer?.cancel();
+    _penRestTimer?.cancel();
+    _scrollMetrics.dispose();
+    _scrollUiVisible.dispose();
+    _penResting.dispose();
     CapacitiveStylusService().removeListener(_onStylusServiceChanged);
     _allowScreenshot();
     WidgetsBinding.instance.removeObserver(this);
@@ -2128,7 +2303,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     final scaleChanged  = (currentScale - _lastRecordedScale).abs() > 0.01;
     if (!scrollChanged && !scaleChanged) return;
 
-    final nowMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
+    final nowMs = _recordNowMs;
     // 50ms throttle for high-frequency, silky recording
     if (nowMs - _lastRecordedViewportTimestampMs < 50) {
       _viewportThrottleTimer?.cancel();
@@ -2147,7 +2322,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     final sc = m.getMaxScaleOnAxis();
     final ty = m.getTranslation().y;
     final tx = m.getTranslation().x;
-    final nowMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
+    final nowMs = _recordNowMs;
 
     _lastRecordedViewportTimestampMs = nowMs;
     _lastRecordedScrollY = ty;
@@ -2472,6 +2647,15 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     _autoRecenterTimer = Timer(const Duration(seconds: 5), _onAutoRecenterTimerFired);
   }
 
+  /// A tap that starts or moves the lecture (play, resume, seek to a stroke)
+  /// is not the student scrolling: its touch must not start the 5-second
+  /// pause, so the lecture is followed at once.
+  void _followLectureNow() {
+    _studentIsManualScrolling = false;
+    _autoRecenterTimer?.cancel();
+    _recenterAnimController?.stop();
+  }
+
   void _onAutoRecenterTimerFired() {
     if (!mounted) return;
     _studentIsManualScrolling = false;
@@ -2705,6 +2889,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
       _activeAudioPath = null;
       _activeLectureRecording = rec;
+      _followLectureNow();
       unawaited(_loadLecture3DTrack(rec));
       _isLecturePillCollapsed = false;
       _currentPosition = Duration(milliseconds: initialPositionMs);
@@ -2936,6 +3121,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (_playerState == PlayerState.playing) {
       await _audioPlayer.pause();
     } else if (_playerState == PlayerState.paused) {
+      _followLectureNow();
       await _audioPlayer.resume();
     } else {
       // Finished (or stopped): the player released the file when it ended
@@ -2957,6 +3143,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       // load it again from the stroke's time.
       _playLectureRecording(rec, initialPositionMs: stroke.audioTimeMs!);
     } else {
+      _followLectureNow();
       _audioPlayer.seek(seekPos);
       if (_playerState != PlayerState.playing) {
         _audioPlayer.resume();
@@ -2983,20 +3170,13 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         final recId = 'lec_${DateTime.now().millisecondsSinceEpoch}';
         final filePath = '${tempDir.path}/$recId.m4a';
 
-        // Speech: 64 kbps mono sounds the same as the old default
-        // (128 kbps stereo) and is about half the size (~29 MB/hour), so
-        // students download less. Old recordings keep their size.
-        await _audioRecorder.start(
-          const RecordConfig(
-            encoder: AudioEncoder.aacLc,
-            bitRate: 64000,
-            sampleRate: 44100,
-            numChannels: 1,
-          ),
-          path: filePath,
-        );
+        await _audioRecorder.start(_kLectureRecordConfig, path: filePath);
 
         _tempRecordingPath = filePath;
+        _recordSegments.clear();
+        _recordOffsetMs = 0;
+        _segmentOpen = true;
+        _segmentStartMs = 0;
         _isRecordingLecture = true;
         _isPausedLecture = false;
         _lectureRecordDuration = Duration.zero;
@@ -3009,12 +3189,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
         _recordStopwatch = Stopwatch()..start();
         // 3D boxes record their own track (pdf_3d_lecture_tracks).
-        _anatomy3d?.startTrack(() => _recordStopwatch?.elapsedMilliseconds ?? 0);
+        _anatomy3d?.startTrack(() => _recordNowMs);
         _recordTimer?.cancel();
         _recordTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
           if (mounted && _recordStopwatch != null) {
             setState(() {
-              _lectureRecordDuration = _recordStopwatch!.elapsed;
+              _lectureRecordDuration = Duration(milliseconds: _recordNowMs);
             });
           }
         });
@@ -3039,7 +3219,16 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (!_isRecordingLecture) return;
     try {
       if (_isPausedLecture) {
-        await _audioRecorder.resume();
+        if (_segmentOpen) {
+          await _audioRecorder.resume();
+        } else {
+          // After "رجوع" the last file was closed: continue in a new one.
+          final path = await _newSegmentPath();
+          await _audioRecorder.start(_kLectureRecordConfig, path: path);
+          _tempRecordingPath = path;
+          _segmentOpen = true;
+          _segmentStartMs = _recordNowMs;
+        }
         _recordStopwatch?.start();
         _isPausedLecture = false;
       } else {
@@ -3051,6 +3240,210 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     } catch (e) {
       debugPrint('Error pausing/resuming recording: $e');
     }
+  }
+
+  // ── Recording parts & "رجوع" ─────────────────────────────────────────────
+
+  Future<String> _newSegmentPath() async {
+    final tempDir = await getTemporaryDirectory();
+    return '${tempDir.path}/lec_${DateTime.now().millisecondsSinceEpoch}.m4a';
+  }
+
+  /// Closes the file being recorded (it can be played and cut after this)
+  /// and adds it to the parts of the recording.
+  Future<void> _closeRecordSegment() async {
+    if (!_segmentOpen) return;
+    final path = await _audioRecorder.stop() ?? _tempRecordingPath;
+    _segmentOpen = false;
+    if (path != null && File(path).existsSync()) {
+      _recordSegments.add(LectureRecordingPart(
+        path: path,
+        startMs: _segmentStartMs,
+        lengthMs: _recordNowMs - _segmentStartMs,
+      ));
+    }
+  }
+
+  /// The recording as one file: the only part as it is, or the parts joined
+  /// (cut where the lecturer went back) into a new file.
+  Future<File> _joinedRecordingFile() async {
+    if (_recordSegments.isEmpty) {
+      throw Exception('ملف الصوت المسجل غير موجود');
+    }
+    final only = _recordSegments.length == 1 ? _recordSegments.first : null;
+    if (only != null && !only.cut) return File(only.path);
+    final out = await _newSegmentPath();
+    await LectureAudioJoiner.join([
+      for (final s in _recordSegments)
+        LectureAudioPart(s.path, keepMs: s.cut ? s.lengthMs : null),
+    ], out);
+    return File(out);
+  }
+
+  /// Deletes the part files of the recording (all but [keep]).
+  void _deleteRecordSegments({String? keep}) {
+    for (final s in _recordSegments) {
+      if (s.path == keep) continue;
+      try {
+        File(s.path).deleteSync();
+      } catch (_) {}
+    }
+    _recordSegments.clear();
+  }
+
+  /// "رجوع" (recording paused): choose a point of the recording; everything
+  /// after it is removed and the lecture continues from there.
+  Future<void> _openLectureRewind() async {
+    if (!_isRecordingLecture || !_isPausedLecture || _isSavingLecture) return;
+    try {
+      await _closeRecordSegment();
+    } catch (e) {
+      debugPrint('Closing the recording part failed: $e');
+    }
+    if (!mounted) return;
+    setState(() {});
+    final totalMs = _recordNowMs;
+    if (totalMs < 1000 || _recordSegments.isEmpty) return;
+
+    final pointMs = await showModalBottomSheet<int>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => LectureRewindSheet(
+        totalMs: totalMs,
+        segments: List.of(_recordSegments),
+      ),
+    );
+    if (pointMs == null || pointMs >= totalMs || !mounted) return;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: AlertDialog(
+          backgroundColor: const Color(0xFF242038),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('حذف ما بعد هذه النقطة؟',
+              style: TextStyle(
+                  fontFamily: 'Cairo',
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold)),
+          content: Text(
+            'سيُحذف الصوت والكتابة والليزر والحركة بعد ${LectureRewindSheet.fmt(pointMs)}، '
+            'ويكمل التسجيل من هذه النقطة. لا يمكن استرجاع المحذوف.',
+            style: const TextStyle(
+                fontFamily: 'Cairo', color: Colors.white70, height: 1.6),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('إلغاء',
+                  style: TextStyle(fontFamily: 'Cairo', color: Colors.white70)),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('احذف وأكمل',
+                  style: TextStyle(
+                      fontFamily: 'Cairo',
+                      color: Color(0xFFFF6B6B),
+                      fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok == true && mounted) _rewindLectureTo(pointMs);
+  }
+
+  /// Removes everything recorded after [t] ms and sets the lecture clock to
+  /// [t]: audio parts, pen strokes (eraser too), laser, view, 3D track. The
+  /// screen goes back to the view recorded at [t].
+  void _rewindLectureTo(int t) {
+    // Audio: parts after t go, the part holding t is cut there.
+    final kept = <LectureRecordingPart>[];
+    for (final s in _recordSegments) {
+      if (s.startMs >= t) {
+        try {
+          File(s.path).deleteSync();
+        } catch (_) {}
+      } else if (s.startMs + s.lengthMs > t) {
+        kept.add(s.cutTo(t - s.startMs));
+      } else {
+        kept.add(s);
+      }
+    }
+    _recordSegments
+      ..clear()
+      ..addAll(kept);
+
+    // Clock: continue from t.
+    _recordOffsetMs = t;
+    _recordStopwatch = Stopwatch();
+    _lectureRecordDuration = Duration(milliseconds: t);
+
+    // Pen (lecture layer and the live page strokes).
+    bool after(SlideStroke s) => s.audioTimeMs != null && s.audioTimeMs! > t;
+    for (final page in _recordingStrokes.keys.toList()) {
+      final list = _recordingStrokes[page]!.where((s) => !after(s)).toList();
+      if (list.isEmpty) {
+        _recordingStrokes.remove(page);
+      } else {
+        _recordingStrokes[page] = list;
+      }
+    }
+    for (final slide in controller.slides) {
+      slide.strokes.removeWhere((s) => s is SlideStroke && after(s));
+    }
+
+    // Laser and view.
+    _recordingPointerEvents.removeWhere((e) => e.timestampMs > t);
+    _liveLaserDot = null;
+    _activeLaserTrails.clear();
+    _currentDrawingTrail = [];
+    _lastLaserDotRecordTimeMs = 0;
+    _lastRecordedLaserDotPos = null;
+    _lastRecordedLaserPage = null;
+
+    // 3D boxes.
+    _anatomy3d?.truncateTrack(t);
+
+    // Back to the view the students see at t.
+    PdfPointerEvent? view;
+    for (final e in _recordingPointerEvents.reversed) {
+      if (e.type == PdfPointerType.viewport && e.y != null) {
+        view = e;
+        break;
+      }
+    }
+    if (view != null) {
+      final anchored =
+          view.hasViewportAnchor ? _anchoredViewport(view, null, 0) : null;
+      final x = anchored?.x ?? view.x ?? 0.0;
+      final y = anchored?.y ?? view.y!;
+      final sc = anchored?.scale ?? view.scale ?? 1.0;
+      _transformationController.value = Matrix4.diagonal3Values(sc, sc, 1.0)
+        ..setTranslationRaw(x, y, 0);
+    }
+    // The next move after "continue" is written at once, with the screen size.
+    _viewportThrottleTimer?.cancel();
+    _lastRecordedViewportTimestampMs = t - 1000;
+    _lastRecordedViewportSize = null;
+    final m = _transformationController.value;
+    _lastRecordedScrollX = m.getTranslation().x;
+    _lastRecordedScrollY = m.getTranslation().y;
+    _lastRecordedScale = m.getMaxScaleOnAxis();
+
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'رجعت إلى ${LectureRewindSheet.fmt(t)}. اضغط استئناف لتكمل التسجيل.',
+          style: const TextStyle(fontFamily: 'Cairo'),
+        ),
+        backgroundColor: const Color(0xFF5B35F5),
+      ),
+    );
   }
 
   Future<void> _finishAndSaveLectureRecording() async {
@@ -3065,13 +3458,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       _recordStopwatch?.stop();
       final track3d = _anatomy3d?.stopTrack();
 
-      final recordedPath = await _audioRecorder.stop() ?? _tempRecordingPath;
-      if (recordedPath == null || !File(recordedPath).existsSync()) {
-        throw Exception('ملف الصوت المسجل غير موجود');
-      }
-
-      final recordedFile = File(recordedPath);
-      final finalDurationMs = _lectureRecordDuration.inMilliseconds;
+      await _closeRecordSegment();
+      final recordedFile = await _joinedRecordingFile();
+      final finalDurationMs = _recordNowMs;
 
       final savedRec = await _pdfRepository.mainRepository.savePdfLectureRecording(
         pdfId: widget.pdfSlide.id,
@@ -3114,6 +3503,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       _tempRecordingPath = null;
       _recordingStrokes.clear();
       _recordingPointerEvents.clear();
+      _deleteRecordSegments(keep: recordedFile.path);
 
       if (mounted) {
         setState(() {});
@@ -3127,6 +3517,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     } catch (e) {
       debugPrint('Error saving lecture recording: $e');
       _isSavingLecture = false;
+      // The recorder is stopped: show it paused, so "save" can be tried
+      // again, or "continue" records into a new part.
+      _isPausedLecture = true;
       if (mounted) {
         setState(() {});
         ScaffoldMessenger.of(context).showSnackBar(
@@ -3145,10 +3538,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       _recordTimer?.cancel();
       _recordStopwatch?.stop();
       await _audioRecorder.stop();
+      _segmentOpen = false;
       if (_tempRecordingPath != null) {
         final f = File(_tempRecordingPath!);
         if (await f.exists()) await f.delete();
       }
+      _deleteRecordSegments();
     } catch (_) {}
 
     if (mounted) {
@@ -3365,7 +3760,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       _liveLaserScale = controller.laserSize;
     });
     if (_isRecordingLecture) {
-      final nowMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
+      final nowMs = _recordNowMs;
       final roundedPos = Offset(
         (localPos.dx * 100).round() / 100.0,
         (localPos.dy * 100).round() / 100.0,
@@ -3409,7 +3804,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       _recordingPointerEvents.add(
         PdfPointerEvent(
           pageNumber: pageNum,
-          timestampMs: _recordStopwatch?.elapsedMilliseconds ?? 0,
+          timestampMs: _recordNowMs,
           type: PdfPointerType.dotUp,
         ),
       );
@@ -3417,7 +3812,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
   }
 
   void _onLaserTrailStarted(int pageNum, Offset startPos) {
-    _trailStartTimeMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
+    _trailStartTimeMs = _recordNowMs;
     _currentDrawingTrail = [startPos];
     _currentTrailScale = controller.laserSize;
     _liveLaserScale = controller.laserSize;
@@ -3438,7 +3833,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     if (_currentDrawingTrail.length >= 2) {
       final trailPoints = List<Offset>.from(_currentDrawingTrail);
       final now = DateTime.now().millisecondsSinceEpoch;
-      final drawEndMs = _recordStopwatch?.elapsedMilliseconds ?? 0;
+      final drawEndMs = _recordNowMs;
       final drawDur = (drawEndMs - _trailStartTimeMs).clamp(30, 10000);
 
       setState(() {
@@ -4813,6 +5208,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                       pdfStyle: true,
                       menuItemsBuilder: _buildPdfMenuItems,
                       onMenuSelected: _onPdfMenuSelected,
+                      onPagesTap: _isLoadingPdf ? null : _togglePageThumbs,
+                      pagesOpen: _showPageThumbs,
                       timerChip: _studyTimerRunning
                           ? PdfStudyTimerChip(
                               timer: _studyTimer,
@@ -4833,6 +5230,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                               onPauseResume: _pauseResumeLectureRecording,
                               onFinish: _finishAndSaveLectureRecording,
                               onCancel: _cancelLectureRecording,
+                              onRewind: LectureAudioJoiner.isSupported
+                                  ? _openLectureRewind
+                                  : null,
                             )
                           : null,
                       onRecordLecture: _canManageLectures(provider)
@@ -4964,6 +5364,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                       setState(() {
                                         _activeStylusPointers.add(event.pointer);
                                       });
+                                      if (_isDrawingTool) _onInkDown();
                                     } else if (event.kind == PointerDeviceKind.touch &&
                                         CapacitiveStylusService().classifyTouchAsStylus(event)) {
                                       // Capacitive stylus touch → treat like active stylus for
@@ -4971,13 +5372,20 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                       setState(() {
                                         _activeStylusPointers.add(event.pointer);
                                       });
+                                      if (_isDrawingTool) _onInkDown();
                                     } else if (event.kind == PointerDeviceKind.touch) {
                                       if (!_phoneDrawingMode) {
                                         _onStudentManualScrollStarted();
+                                      } else {
+                                        _onInkDown();
                                       }
+                                    } else if (event.kind == PointerDeviceKind.mouse &&
+                                        _isDrawingTool) {
+                                      _onInkDown();
                                     }
                                   },
                                   onPointerUp: (event) {
+                                    _onInkUp();
                                     if (_activeStylusPointers
                                         .contains(event.pointer)) {
                                       setState(() {
@@ -4987,6 +5395,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                     }
                                   },
                                   onPointerCancel: (event) {
+                                    _onInkUp();
                                     if (_activeStylusPointers
                                         .contains(event.pointer)) {
                                       setState(() {
@@ -5178,6 +5587,9 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                                   onPauseResume: _pauseResumeLectureRecording,
                                   onFinish: _finishAndSaveLectureRecording,
                                   onCancel: _cancelLectureRecording,
+                                  onRewind: LectureAudioJoiner.isSupported
+                                      ? _openLectureRewind
+                                      : null,
                                 ),
                               ),
                             ),
@@ -5247,47 +5659,96 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                               ),
                             ),
                           ),
-                          // Bottom Page Indicator / Controller
-                          if (!_isRecordingLecture)
+                          // Scroll bar on the right edge, above the flip
+                          // button (see _kFlipButtonHeight). Only the thumb
+                          // takes touches; the rest of the strip lets them
+                          // through to the page.
+                          if (!_isRecordingLecture && totalPages > 0 && !_showPageThumbs)
                             Positioned(
-                              bottom: 16,
-                            left: 0,
+                              top: lockScroll ? 40 : 10,
+                              bottom: 12 + _kFlipButtonHeight + 10,
+                              right: 0,
+                              width: 26,
+                              child: ValueListenableBuilder<bool>(
+                                valueListenable: _scrollUiVisible,
+                                builder: (context, visible, child) =>
+                                    IgnorePointer(
+                                  ignoring: !visible,
+                                  child: AnimatedOpacity(
+                                    opacity: visible ? 1 : 0,
+                                    duration: Duration(
+                                        milliseconds: visible ? 150 : 350),
+                                    child: child,
+                                  ),
+                                ),
+                                child: LayoutBuilder(
+                                  builder: (context, track) =>
+                                      ValueListenableBuilder<(double, double)>(
+                                    valueListenable: _scrollMetrics,
+                                    builder: (context, m, _) =>
+                                        _buildScrollBar(
+                                            isDark, track.maxHeight, m.$1, m.$2),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          // Flip button, fixed in the bottom-right corner.
+                          if (!_isRecordingLecture && totalPages > 0 && !_showPageThumbs)
+                            Positioned(
+                              right: 4,
+                              bottom: 12,
+                              width: 34,
+                              height: _kFlipButtonHeight,
+                              child: AnimatedBuilder(
+                                animation: Listenable.merge(
+                                    [_scrollUiVisible, _penResting]),
+                                builder: (context, child) {
+                                  final visible = _scrollUiVisible.value ||
+                                      (lockScroll && _penResting.value);
+                                  return IgnorePointer(
+                                    ignoring: !visible,
+                                    child: AnimatedOpacity(
+                                      opacity: visible ? 1 : 0,
+                                      duration: Duration(
+                                          milliseconds: visible ? 150 : 350),
+                                      child: child,
+                                    ),
+                                  );
+                                },
+                                child: _buildFlipButton(
+                                  isDark: isDark,
+                                  currentPageNum: currentPageNum,
+                                  totalPages: totalPages,
+                                ),
+                              ),
+                            ),
+                          // Page thumbnails panel (right side), slides in
+                          // from the edge.
+                          Positioned(
+                            top: 0,
+                            bottom: 0,
                             right: 0,
-                            child: Center(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                                decoration: BoxDecoration(
-                                  color: isDark ? const Color(0xFF242038) : Colors.white,
-                                  borderRadius: BorderRadius.circular(30),
-                                  boxShadow: const [
-                                    BoxShadow(color: Colors.black26, blurRadius: 10)
-                                  ],
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                      icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-                                      onPressed: _currentPageIndex > 0
-                                          ? () => _scrollToPage(_currentPageIndex - 1)
-                                          : null,
-                                    ),
-                                    Text(
-                                      '$currentPageNum / $totalPages',
-                                      style: TextStyle(
-                                        fontFamily: 'Cairo',
-                                        fontWeight: FontWeight.bold,
-                                        color: isDark ? Colors.white : Colors.black,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-                                      onPressed: _currentPageIndex < totalPages - 1
-                                          ? () => _scrollToPage(_currentPageIndex + 1)
-                                          : null,
-                                    ),
-                                  ],
-                                ),
+                            width: PdfPageThumbsPanel.widthFor(context),
+                            child: IgnorePointer(
+                              ignoring: !_showPageThumbs,
+                              child: AnimatedSlide(
+                                offset: _showPageThumbs
+                                    ? Offset.zero
+                                    : const Offset(1.05, 0),
+                                duration: const Duration(milliseconds: 220),
+                                curve: Curves.easeOutCubic,
+                                // Built only while open: a closed panel
+                                // renders no thumbnails.
+                                child: _showPageThumbs
+                                    ? PdfPageThumbsPanel(
+                                        isDark: isDark,
+                                        totalPages: totalPages,
+                                        currentIndex: _currentPageIndex,
+                                        controller: _thumbScroll,
+                                        thumbFor: _thumbFor,
+                                        onPageTap: _scrollToPage,
+                                      )
+                                    : const SizedBox.expand(),
                               ),
                             ),
                           ),
@@ -5486,7 +5947,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
                   isDark: isDark,
                   isSmallPhone: isSmallPhone,
                   isRecordingLecture: _isRecordingLecture,
-                  getAudioTimeMs: () => _recordStopwatch?.elapsedMilliseconds ?? 0,
+                  getAudioTimeMs: () => _recordNowMs,
                   onStrokeCompleted: (stroke) {
                     if (_isRecordingLecture) {
                       // Eraser strokes are kept too: the painter hides the
@@ -5578,6 +6039,158 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
           ),
         ),
       ),
+    );
+  }
+
+  /// Right-edge scroll bar: a thin purple track with a purple thumb at
+  /// [fraction] of the way down; its length shows how much of the document
+  /// fits on screen ([ratio]). The thumb is 26 wide to grab, 7 wide to see.
+  Widget _buildScrollBar(
+      bool isDark, double trackH, double fraction, double ratio) {
+    if (ratio >= 0.999 || trackH <= 0) return const SizedBox.shrink();
+    const accent = Color(0xFF7C5CFC);
+    final thumbH = (trackH * ratio).clamp(44.0, trackH).toDouble();
+    final travel = trackH - thumbH;
+    return Stack(children: [
+      Positioned(
+        top: 0,
+        bottom: 0,
+        right: 6,
+        width: 5,
+        child: IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: accent.withValues(alpha: isDark ? 0.24 : 0.16),
+              borderRadius: BorderRadius.circular(3),
+            ),
+          ),
+        ),
+      ),
+      Positioned(
+        top: fraction * travel,
+        height: thumbH,
+        left: 0,
+        right: 0,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragStart: (_) {
+            _draggingScrollBar = true;
+            _scrollUiTimer?.cancel();
+            _scrollDragFraction = _scrollMetrics.value.$1;
+            _onStudentManualScrollStarted();
+          },
+          onVerticalDragUpdate: (d) {
+            if (travel <= 0) return;
+            _scrollDragFraction =
+                (_scrollDragFraction + d.delta.dy / travel).clamp(0.0, 1.0);
+            _scrollToFraction(_scrollDragFraction);
+          },
+          onVerticalDragEnd: (_) {
+            _draggingScrollBar = false;
+            _showScrollUi();
+            _onStudentManualScrollEnded();
+          },
+          onVerticalDragCancel: () {
+            _draggingScrollBar = false;
+            _showScrollUi();
+          },
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              width: 7,
+              margin: const EdgeInsets.only(right: 5),
+              decoration: BoxDecoration(
+                color: accent,
+                borderRadius: BorderRadius.circular(4),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ]);
+  }
+
+  /// Bottom-right flip button: ▲, page, line, total, ▼. Arrows flip one
+  /// page; the button itself never moves.
+  Widget _buildFlipButton({
+    required bool isDark,
+    required int currentPageNum,
+    required int totalPages,
+  }) {
+    const accent = Color(0xFF7C5CFC);
+    final fg = isDark ? Colors.white : const Color(0xFF1E1E50);
+    final muted = isDark ? Colors.white60 : const Color(0xFF64748B);
+    final canUp = _currentPageIndex > 0;
+    final canDown = _currentPageIndex < totalPages - 1;
+
+    Widget arrow(IconData icon, bool enabled, VoidCallback onTap) =>
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: enabled ? onTap : null,
+          child: SizedBox(
+            height: 26,
+            child: Icon(icon,
+                size: 20,
+                color: enabled ? accent : muted.withValues(alpha: 0.35)),
+          ),
+        );
+
+    // The decorated box takes every touch on it, so taps between the
+    // arrows never reach the page under the button.
+    return Container(
+        decoration: BoxDecoration(
+          color: isDark ? const Color(0xFF242038) : Colors.white,
+          borderRadius: BorderRadius.circular(17),
+          border: Border.all(color: accent.withValues(alpha: 0.30)),
+          boxShadow: const [
+            BoxShadow(color: Colors.black26, blurRadius: 8),
+          ],
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            arrow(Icons.keyboard_arrow_up_rounded, canUp,
+                () => _scrollToPage(_currentPageIndex - 1)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '$currentPageNum',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                    height: 1.2,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ),
+            Container(
+              width: 14,
+              height: 1,
+              color: muted.withValues(alpha: 0.5),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  '$totalPages',
+                  style: TextStyle(
+                    fontFamily: 'Cairo',
+                    fontSize: 10,
+                    height: 1.2,
+                    color: muted,
+                  ),
+                ),
+              ),
+            ),
+            arrow(Icons.keyboard_arrow_down_rounded, canDown,
+                () => _scrollToPage(_currentPageIndex + 1)),
+          ],
+        ),
     );
   }
 
@@ -6213,4 +6826,3 @@ class WorkspaceScrollGestureRecognizer extends OneSequenceGestureRecognizer {
   @override
   String get debugDescription => 'WorkspaceScrollGestureRecognizer';
 }
-

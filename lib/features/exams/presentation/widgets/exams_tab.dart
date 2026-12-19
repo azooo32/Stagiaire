@@ -210,7 +210,6 @@ class _ExamsTabState extends State<ExamsTab> {
       ...all.where((e) => !e.isFinished),
       ...all.where((e) => e.isFinished),
     ];
-    final hasQuestions = provider.questions.isNotEmpty;
 
     return Center(
       child: ConstrainedBox(
@@ -218,64 +217,10 @@ class _ExamsTabState extends State<ExamsTab> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
           children: [
-            Container(
-              padding: const EdgeInsets.all(18),
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  colors: [Color(0xFF7B5EFF), Color(0xFF5B3EEF)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: BorderRadius.circular(18),
-                boxShadow: [
-                  BoxShadow(
-                    color: ExamPalette.primary.withValues(alpha: 0.28),
-                    blurRadius: 14,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(children: [
-                    const Icon(Icons.assignment_rounded,
-                        color: Colors.white, size: 22),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text('اختبار بنمط الوزاري',
-                          style: pal.style(17,
-                              weight: FontWeight.w800, color: Colors.white)),
-                    ),
-                  ]),
-                  const SizedBox(height: 6),
-                  Text(
-                    'اختر المصادر والمواضيع وعدد الأسئلة والوقت. لا تظهر الأجوبة إلا بعد الانتهاء.',
-                    style: pal.style(12.5,
-                        color: Colors.white.withValues(alpha: 0.88)),
-                  ),
-                  const SizedBox(height: 14),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 50,
-                    child: ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: ExamPalette.primary,
-                        elevation: 0,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(13)),
-                      ),
-                      icon: const Icon(Icons.add_rounded),
-                      label: Text('إنشاء اختبار',
-                          style: pal.style(15,
-                              weight: FontWeight.w800,
-                              color: ExamPalette.primary)),
-                      onPressed: hasQuestions ? _create : null,
-                    ),
-                  ),
-                ],
-              ),
+            ExamHeroCard(
+              dark: provider.isDarkTheme,
+              questionCount: provider.questions.length,
+              onCreate: _create,
             ),
             const SizedBox(height: 22),
             Row(children: [
@@ -312,13 +257,130 @@ class _ExamsTabState extends State<ExamsTab> {
                       style: pal.style(14,
                           weight: FontWeight.w700, color: pal.muted)),
                   const SizedBox(height: 4),
-                  Text('اضغط «إنشاء اختبار» لتبدأ أول اختبار',
+                  Text('اضغط «إنشاء» لتبدأ أول اختبار',
                       style: pal.style(12, color: pal.muted)),
                 ]),
               )
             else
               for (final exam in exams) _card(pal, exam),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Top card of the exams tab: one compact row, the same content as before
+/// (icon, title, one line about the exam, "create" button). Built to the
+/// ui-ux-pro-max rules: one primary action, 48dp touch target, 8dp spacing
+/// steps (16 padding, 12 gaps), text 16/12 with 700 headings, no extra
+/// decoration, a calmer gradient in dark mode.
+class ExamHeroCard extends StatelessWidget {
+  final bool dark;
+  final int questionCount;
+  final VoidCallback onCreate;
+  const ExamHeroCard({
+    super.key,
+    required this.dark,
+    required this.questionCount,
+    required this.onCreate,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = ExamPalette(dark);
+    final enabled = questionCount > 0;
+    const white = Colors.white;
+    final colors = dark
+        ? const [Color(0xFF6047D6), Color(0xFF4930B6)]
+        : const [Color(0xFF7B5EFF), ExamPalette.primary];
+
+    return Container(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: colors,
+          begin: Alignment.topRight,
+          end: Alignment.bottomLeft,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: [
+          BoxShadow(
+            color: ExamPalette.primary.withValues(alpha: dark ? 0.18 : 0.28),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: enabled ? onCreate : null,
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Row(children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: white.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Icon(Icons.assignment_rounded,
+                    color: white, size: 24),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.centerStart,
+                      child: Text('اختبار بنمط الوزاري',
+                          maxLines: 1,
+                          style: pal.style(16,
+                              weight: FontWeight.w700, color: white)),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      enabled
+                          ? 'بوقت محدد، والأجوبة بعد التسليم'
+                          : 'لا توجد أسئلة في هذه المادة بعد',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: pal.style(12,
+                          weight: FontWeight.w500,
+                          color: white.withValues(alpha: 0.85)),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              // The one primary action. Visual only: the whole card is the
+              // tap area, so the target is far bigger than 48dp.
+              Container(
+                height: 48,
+                padding: const EdgeInsets.symmetric(horizontal: 14),
+                decoration: BoxDecoration(
+                  color: enabled ? white : white.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(Icons.add_rounded,
+                      size: 20,
+                      color: enabled ? ExamPalette.primary : white),
+                  const SizedBox(width: 4),
+                  Text('إنشاء',
+                      style: pal.style(14,
+                          weight: FontWeight.w700,
+                          color: enabled ? ExamPalette.primary : white)),
+                ]),
+              ),
+            ]),
+          ),
         ),
       ),
     );

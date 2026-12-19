@@ -87,6 +87,11 @@ class WorkspaceTopToolbar extends StatelessWidget {
   /// Study-timer countdown shown with the tools while it runs (PDF).
   final Widget? timerChip;
 
+  /// Page thumbnails button, next to the "⋮" menu (PDF). [pagesOpen] shows
+  /// it pressed while the thumbnails panel is open.
+  final VoidCallback? onPagesTap;
+  final bool pagesOpen;
+
   const WorkspaceTopToolbar({
     super.key,
     required this.controller,
@@ -113,13 +118,56 @@ class WorkspaceTopToolbar extends StatelessWidget {
     this.menuItemsBuilder,
     this.onMenuSelected,
     this.timerChip,
+    this.onPagesTap,
+    this.pagesOpen = false,
   });
 
   bool get _showRefresh => !pdfStyle || onRefreshCache != null;
 
   bool get _hasMenu => menuItemsBuilder != null;
 
+  /// The "⋮" menu, with the page thumbnails button just before it.
   Widget _menuButton({required double iconExtent, required double iconSize}) {
+    final menu = _moreMenu(iconExtent: iconExtent, iconSize: iconSize);
+    if (onPagesTap == null) return menu;
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      _pagesButton(iconExtent: iconExtent, iconSize: iconSize),
+      const SizedBox(width: 4),
+      menu,
+    ]);
+  }
+
+  Widget _pagesButton({required double iconExtent, required double iconSize}) {
+    return Tooltip(
+      message: 'الصفحات',
+      child: InkWell(
+        onTap: onPagesTap,
+        borderRadius: BorderRadius.circular(10),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: iconExtent,
+          height: iconExtent,
+          decoration: BoxDecoration(
+            color: pagesOpen
+                ? workspacePurple.withValues(alpha: isDark ? 0.30 : 0.12)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Icon(
+            pagesOpen
+                ? Icons.view_sidebar_rounded
+                : Icons.view_sidebar_outlined,
+            size: iconSize + 2,
+            color: pagesOpen
+                ? (isDark ? const Color(0xFFB9A8FF) : workspacePurple)
+                : _foreground,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _moreMenu({required double iconExtent, required double iconSize}) {
     return PopupMenuButton<String>(
       tooltip: 'المزيد',
       offset: Offset(0, iconExtent + 6),
@@ -351,7 +399,8 @@ class WorkspaceTopToolbar extends StatelessWidget {
   double _endToolsWidth(double iconExtent) => pdfStyle
       ? 2 * iconExtent +
           (timerChip != null ? 10 + _timerChipWidth : 0) +
-          (_hasMenu ? 6 + iconExtent : 0)
+          (_hasMenu ? 6 + iconExtent : 0) +
+          (_hasMenu && onPagesTap != null ? 4 + iconExtent : 0)
       : _zoomGroupWidth(iconExtent) +
           10 +
           2 * iconExtent +

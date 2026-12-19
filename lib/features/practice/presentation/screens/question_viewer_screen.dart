@@ -5,7 +5,6 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
@@ -20,6 +19,7 @@ import '../../../../core/services/audio_cache_service.dart';
 import '../../../../core/services/image_cache_service.dart';
 import '../../../../core/services/cache_service.dart';
 import '../widgets/audio_explanation_player.dart';
+import '../widgets/question_highlights.dart';
 import '../../../reports/presentation/widgets/submit_report_dialog.dart';
 import '../../../../core/widgets/app_toast.dart';
 
@@ -1235,7 +1235,7 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                                   child: Builder(builder: (context) {
                                     // Build question text widget
                                     final textWidget = _isHighlightMode || _isEraserMode
-                                        ? _BrushSelectableText(
+                                        ? BrushSelectableText(
                                             // Touch/pen drag picks whole words by
                                             // character offset, so the saved
                                             // highlight is a position range and
@@ -2858,54 +2858,11 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
     );
   }
 
-  List<TextFormatRange> _findPhraseRanges(String text, List<String> phrases) {
-    final List<TextFormatRange> ranges = [];
-    final sortedPhrases = phrases
-        .where((phrase) => phrase.trim().isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort((a, b) => b.length.compareTo(a.length));
-
-    for (final phrase in sortedPhrases) {
-      int start = 0;
-      while (start < text.length) {
-        final index = text.indexOf(phrase, start);
-        if (index == -1) break;
-        final end = index + phrase.length;
-        final overlaps =
-            ranges.any((range) => index < range.end && range.start < end);
-        if (!overlaps) {
-          ranges.add(TextFormatRange(start: index, end: end, text: phrase));
-        }
-        start = end;
-      }
-    }
-    ranges.sort((a, b) => a.start.compareTo(b.start));
-    return ranges;
-  }
-
-  static const String _touchRangePrefix = '__range__:';
+  List<TextFormatRange> _findPhraseRanges(String text, List<String> phrases) =>
+      QuestionHighlights.findPhraseRanges(text, phrases);
 
   String _encodeTouchRange(int start, int end) =>
-      '$_touchRangePrefix$start:$end';
-
-  TextFormatRange? _decodeTouchRange(String value, String text) {
-    if (!value.startsWith(_touchRangePrefix)) return null;
-    final parts = value.substring(_touchRangePrefix.length).split(':');
-    if (parts.length != 2) return null;
-    final start = int.tryParse(parts[0]);
-    final end = int.tryParse(parts[1]);
-    if (start == null ||
-        end == null ||
-        start < 0 ||
-        end <= start ||
-        start >= text.length) {
-      return null;
-    }
-    final safeEnd = end.clamp(start + 1, text.length).toInt();
-    return TextFormatRange(
-        start: start, end: safeEnd, text: text.substring(start, safeEnd));
-  }
+      QuestionHighlights.encode(start, end);
 
   String _audioHighlightRangeToken(AudioHighlight highlight, String text) {
     final start = highlight.start.clamp(0, text.length).toInt();
@@ -2938,27 +2895,13 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
       return;
     }
 
-    var mergedStart = selected.start.clamp(0, text.length).toInt();
-    var mergedEnd = selected.end.clamp(mergedStart + 1, text.length).toInt();
-    final toRemove = <String>[];
-
-    for (final item in highlights) {
-      final existing = _decodeTouchRange(item, text);
-      if (existing == null) continue;
-      if (mergedStart > existing.end || existing.start > mergedEnd) continue;
-      toRemove.add(item);
-      mergedStart = mergedStart < existing.start ? mergedStart : existing.start;
-      mergedEnd = mergedEnd > existing.end ? mergedEnd : existing.end;
-    }
-
-    final encoded = _encodeTouchRange(mergedStart, mergedEnd);
-    if (toRemove.isEmpty && highlights.contains(encoded)) return;
-
-    final provider = context.read<AppProvider>();
-    for (final item in toRemove) {
-      provider.removeHighlight(questionId, item);
-    }
-    provider.addHighlight(questionId, encoded);
+    QuestionHighlights.save(
+      context.read<AppProvider>(),
+      questionId: questionId,
+      text: text,
+      highlights: highlights,
+      selected: selected,
+    );
   }
 
   void _addRecordingAudioHighlight({
@@ -2994,37 +2937,13 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
     required List<String> highlights,
     required TextFormatRange selected,
   }) {
-    final eraseStart = selected.start.clamp(0, text.length).toInt();
-    final eraseEnd = selected.end.clamp(eraseStart + 1, text.length).toInt();
-    final provider = context.read<AppProvider>();
-
-    for (final item in highlights) {
-      final existing = _decodeTouchRange(item, text);
-      if (existing != null) {
-        final overlapStart =
-            eraseStart > existing.start ? eraseStart : existing.start;
-        final overlapEnd = eraseEnd < existing.end ? eraseEnd : existing.end;
-        if (overlapStart >= overlapEnd) continue;
-
-        provider.removeHighlight(questionId, item);
-        if (existing.start < overlapStart) {
-          provider.addHighlight(
-              questionId, _encodeTouchRange(existing.start, overlapStart));
-        }
-        if (overlapEnd < existing.end) {
-          provider.addHighlight(
-              questionId, _encodeTouchRange(overlapEnd, existing.end));
-        }
-        continue;
-      }
-
-      if (item.isEmpty || item.startsWith(_touchRangePrefix)) continue;
-      if (_findPhraseRanges(text, [item]).any(
-        (range) => eraseStart < range.end && range.start < eraseEnd,
-      )) {
-        provider.removeHighlight(questionId, item);
-      }
-    }
+    QuestionHighlights.erase(
+      context.read<AppProvider>(),
+      questionId: questionId,
+      text: text,
+      highlights: highlights,
+      selected: selected,
+    );
   }
 
   Widget _buildRichTextWithHighlights(
@@ -3035,123 +2954,16 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
       bool isSelectable = true,
       void Function(TextSelection, SelectionChangedCause?)?
           onSelectionChanged}) {
-    TextStyle baseStyle([Color? color]) => TextStyle(
-          color: color ?? textColor,
-          fontSize: fontSize,
-          fontWeight: FontWeight.w500,
-          height: 1.5,
-          fontFamily: 'Cairo',
-        );
-
-    final highlightStyle = baseStyle(const Color(0xFF111827)).copyWith(
-      backgroundColor: const Color(0xFFFEF08A).withValues(alpha: 0.88),
+    return QuestionHighlights.richText(
+      text,
+      highlights,
+      fontSize,
+      textColor: textColor,
+      textAlign: textAlign,
+      textDirection: textDirection,
+      isSelectable: isSelectable,
+      onSelectionChanged: onSelectionChanged,
     );
-
-    if (highlights.isEmpty) {
-      if (isSelectable) {
-        return SelectableText(
-          text,
-          style: baseStyle(),
-          textAlign: textAlign,
-          textDirection: textDirection,
-          onSelectionChanged: onSelectionChanged,
-        );
-      } else {
-        return Text(
-          text,
-          style: baseStyle(),
-          textAlign: textAlign,
-          textDirection: textDirection,
-        );
-      }
-    }
-
-    final List<TextFormatRange> rawRanges = [];
-    final legacyHighlights = <String>[];
-    for (final item in highlights) {
-      final range = _decodeTouchRange(item, text);
-      if (range != null) {
-        rawRanges.add(range);
-      } else if (item.trim().isNotEmpty) {
-        legacyHighlights.add(item);
-      }
-    }
-    rawRanges.addAll(_findPhraseRanges(text, legacyHighlights));
-
-    // IMPORTANT: previously, any range that overlapped an already-accepted
-    // range was silently skipped and never painted, even though it stayed
-    // in the saved highlight data. That's why some highlighted words never
-    // showed any color. Instead of dropping overlapping ranges, merge them
-    // into a single continuous span so every saved highlight is guaranteed
-    // to be visible.
-    rawRanges.sort((a, b) => a.start.compareTo(b.start));
-    final List<TextFormatRange> highlightRanges = [];
-    for (final range in rawRanges) {
-      final safeStart = range.start.clamp(0, text.length).toInt();
-      if (safeStart >= text.length) continue;
-      final safeEnd = range.end.clamp(safeStart + 1, text.length).toInt();
-      if (highlightRanges.isNotEmpty && safeStart <= highlightRanges.last.end) {
-        final last = highlightRanges.last;
-        final mergedEnd = safeEnd > last.end ? safeEnd : last.end;
-        highlightRanges[highlightRanges.length - 1] = TextFormatRange(
-          start: last.start,
-          end: mergedEnd,
-          text: text.substring(last.start, mergedEnd),
-        );
-      } else {
-        highlightRanges.add(TextFormatRange(
-          start: safeStart,
-          end: safeEnd,
-          text: text.substring(safeStart, safeEnd),
-        ));
-      }
-    }
-
-    final List<TextSpan> spans = [];
-    int currentPos = 0;
-    for (final range in highlightRanges) {
-      if (range.start >= text.length) continue;
-      final safeEnd = range.end.clamp(range.start + 1, text.length).toInt();
-      if (range.start > currentPos) {
-        spans.add(TextSpan(
-          text: text.substring(currentPos, range.start),
-          style: baseStyle(),
-        ));
-      }
-      spans.add(TextSpan(
-        text: text.substring(range.start, safeEnd),
-        style: highlightStyle,
-      ));
-      currentPos = safeEnd;
-    }
-
-    if (currentPos < text.length) {
-      spans.add(TextSpan(
-        text: text.substring(currentPos),
-        style: baseStyle(),
-      ));
-    }
-    if (!isSelectable) {
-      return Text.rich(
-        TextSpan(style: baseStyle(), children: spans),
-        textAlign: textAlign,
-        textDirection: textDirection,
-      );
-    }
-    if (isSelectable) {
-      return SelectableText.rich(
-        TextSpan(style: baseStyle(), children: spans),
-        textAlign: textAlign,
-        textDirection: textDirection,
-        onSelectionChanged: onSelectionChanged,
-      );
-    } else {
-      return Text.rich(
-        TextSpan(style: baseStyle(), children: spans),
-        textAlign: textAlign,
-        textDirection: textDirection,
-      );
-    }
   }
 
   void _showEditQuestionDialog(Question q, AppProvider provider) {
@@ -5147,109 +4959,5 @@ class _QuestionGlowPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _QuestionGlowPainter oldDelegate) {
     return oldDelegate.color != color;
-  }
-}
-
-/// Drag-to-highlight surface: maps a touch/pen position to a character offset
-/// in the paragraph, snaps it to word boundaries and reports one [start, end)
-/// range when the gesture ends.
-class _BrushSelectableText extends StatefulWidget {
-  final String text;
-  final bool previewEnabled;
-  final void Function(int start, int end) onCommit;
-  final Widget Function(List<String> previewTokens) builder;
-  final String Function(int start, int end) encodeRange;
-
-  const _BrushSelectableText({
-    required this.text,
-    required this.previewEnabled,
-    required this.onCommit,
-    required this.builder,
-    required this.encodeRange,
-  });
-
-  @override
-  State<_BrushSelectableText> createState() => _BrushSelectableTextState();
-}
-
-class _BrushSelectableTextState extends State<_BrushSelectableText> {
-  final GlobalKey _key = GlobalKey();
-  int? _start;
-  int? _end;
-
-  RenderParagraph? _findParagraph() {
-    RenderParagraph? found;
-    void visit(RenderObject node) {
-      if (found != null) return;
-      if (node is RenderParagraph) {
-        found = node;
-        return;
-      }
-      node.visitChildren(visit);
-    }
-
-    final root = _key.currentContext?.findRenderObject();
-    if (root != null) visit(root);
-    return found;
-  }
-
-  TextRange? _wordAt(Offset globalPosition) {
-    final paragraph = _findParagraph();
-    if (paragraph == null || widget.text.isEmpty) return null;
-    final local = paragraph.globalToLocal(globalPosition);
-    final pos = paragraph.getPositionForOffset(local);
-    final offset = pos.offset.clamp(0, widget.text.length - 1).toInt();
-    final word = paragraph.getWordBoundary(TextPosition(offset: offset));
-    if (word.isCollapsed) return TextRange(start: offset, end: offset + 1);
-    return word;
-  }
-
-  void _extend(Offset globalPosition) {
-    final word = _wordAt(globalPosition);
-    if (word == null) return;
-    setState(() {
-      _start = _start == null
-          ? word.start
-          : (word.start < _start! ? word.start : _start);
-      _end = _end == null ? word.end : (word.end > _end! ? word.end : _end);
-    });
-  }
-
-  void _finish() {
-    final start = _start;
-    final end = _end;
-    setState(() {
-      _start = null;
-      _end = null;
-    });
-    if (start != null && end != null && end > start) {
-      widget.onCommit(start, end);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final start = _start;
-    final end = _end;
-    final preview = widget.previewEnabled && start != null && end != null
-        ? [widget.encodeRange(start, end)]
-        : const <String>[];
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTapDown: (d) => _extend(d.globalPosition),
-      onTapUp: (_) => _finish(),
-      onTapCancel: () => setState(() {
-        _start = null;
-        _end = null;
-      }),
-      onPanStart: (d) => _extend(d.globalPosition),
-      onPanUpdate: (d) => _extend(d.globalPosition),
-      onPanEnd: (_) => _finish(),
-      onPanCancel: () => setState(() {
-        _start = null;
-        _end = null;
-      }),
-      child: KeyedSubtree(key: _key, child: widget.builder(preview)),
-    );
   }
 }

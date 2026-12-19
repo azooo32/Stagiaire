@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import UIKit
 
@@ -10,6 +11,7 @@ import UIKit
   private var allowScreenshotsMode: Bool = false
   private var pollTimer: Timer?
   private var securityChannel: FlutterMethodChannel?
+  private var audioEditChannel: FlutterMethodChannel?
 
   override func application(
     _ application: UIApplication,
@@ -77,6 +79,35 @@ import UIKit
         }
       default:
         result(FlutterMethodNotImplemented)
+      }
+    })
+
+    // Lecture recording: join the audio parts (after the lecturer went back
+    // in the recording) into one file.
+    let audioChannel = FlutterMethodChannel(
+      name: "com.invetstecur.stagiaire/audio_edit",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    self.audioEditChannel = audioChannel
+    audioChannel.setMethodCallHandler({ (call, result) in
+      guard call.method == "joinAudio" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let args = call.arguments as? [String: Any],
+            let parts = args["parts"] as? [[String: Any]],
+            let out = args["out"] as? String else {
+        result(FlutterError(code: "args", message: "parts / out missing", details: nil))
+        return
+      }
+      LectureAudioJoiner.join(parts: parts, outPath: out) { error in
+        DispatchQueue.main.async {
+          if let error = error {
+            result(FlutterError(code: "join", message: error.localizedDescription, details: nil))
+          } else {
+            result(out)
+          }
+        }
       }
     })
   }
@@ -163,6 +194,66 @@ import UIKit
     let isCaptured = UIScreen.main.isCaptured
     DispatchQueue.main.async { [weak self] in
       self?.securityChannel?.invokeMethod("onScreenCaptureChanged", arguments: isCaptured)
+    }
+  }
+}
+
+// MARK: - Lecture audio parts → one file
+
+/// Joins lecture audio parts (AAC .m4a, same settings) into one .m4a without
+/// re-encoding (passthrough). A part with "keepMs" keeps only its first
+/// keepMs milliseconds; without it the whole part is kept.
+enum LectureAudioJoiner {
+  static func join(parts: [[String: Any]], outPath: String, done: @escaping (Error?) -> Void) {
+    func fail(_ code: Int, _ message: String) -> NSError {
+      return NSError(domain: "audio_edit", code: code,
+                     userInfo: [NSLocalizedDescriptionKey: message])
+    }
+    let composition = AVMutableComposition()
+    guard let track = composition.addMutableTrack(
+      withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+      done(fail(1, "no audio track"))
+      return
+    }
+    var cursor = CMTime.zero
+    do {
+      for part in parts {
+        guard let path = part["path"] as? String else { continue }
+        let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+        guard let source = asset.tracks(withMediaType: .audio).first else { continue }
+        var duration = source.timeRange.duration
+        if let keepMs = part["keepMs"] as? NSNumber {
+          duration = CMTimeMinimum(duration, CMTime(value: keepMs.int64Value, timescale: 1000))
+        }
+        if CMTimeCompare(duration, .zero) <= 0 { continue }
+        try track.insertTimeRange(
+          CMTimeRange(start: source.timeRange.start, duration: duration),
+          of: source, at: cursor)
+        cursor = CMTimeAdd(cursor, duration)
+      }
+    } catch {
+      done(error)
+      return
+    }
+    if CMTimeCompare(cursor, .zero) <= 0 {
+      done(fail(2, "no audio in the parts"))
+      return
+    }
+    let outURL = URL(fileURLWithPath: outPath)
+    try? FileManager.default.removeItem(at: outURL)
+    guard let export = AVAssetExportSession(
+      asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+      done(fail(3, "export not available"))
+      return
+    }
+    export.outputURL = outURL
+    export.outputFileType = .m4a
+    export.exportAsynchronously {
+      if export.status == .completed {
+        done(nil)
+      } else {
+        done(export.error ?? fail(4, "export failed"))
+      }
     }
   }
 }

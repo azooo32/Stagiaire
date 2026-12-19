@@ -849,6 +849,20 @@ class Anatomy3DSession extends ChangeNotifier {
     viewer?.cmd({'cmd': 'recording', 'on': true});
   }
 
+  /// The lecturer went back to [ms] before saving: drop what was recorded
+  /// after it, then note again what is on screen now (open box, camera), so
+  /// the replay matches what the lecture continues from.
+  void truncateTrack(int ms) {
+    final t = _track;
+    if (t == null) return;
+    t.removeWhere((e) => ((e['t'] as num?) ?? 0) > ms);
+    final w = active;
+    if (w != null && mode != Anatomy3DMode.closed) {
+      _rec('open', {'w': w.id, 'm': mode.name});
+    }
+    viewer?.cmd({'cmd': 'recording', 'on': true});
+  }
+
   /// Ends the recording; null/empty = nothing 3D happened.
   List<Map<String, dynamic>>? stopTrack() {
     final t = _track;

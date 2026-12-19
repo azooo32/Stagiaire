@@ -5,7 +5,6 @@ import 'package:supabase_flutter/supabase_flutter.dart'
     show PostgrestException;
 
 import '../../../core/services/cache_service.dart';
-import '../../../core/services/image_cache_service.dart';
 import '../../../core/services/supabase_service.dart';
 import '../domain/exam_models.dart';
 
@@ -192,7 +191,10 @@ class ExamRepository {
     } catch (_) {}
   }
 
-  // ── Question images (needed so an exam works offline) ───────────────────
+  // ── Question images ──────────────────────────────────────────────────────
+  // Loaded when the student opens the question, as in practice, and kept in
+  // the same cache. An image never blocks an exam: offline, a picture that
+  // was never opened before simply does not show.
 
   static String _imagesKey(int questionId) => 'question_images_$questionId';
 
@@ -224,74 +226,6 @@ class ExamRepository {
       return const [];
     }
   }
-
-  /// Downloads the image lists and the image files of [questionIds].
-  /// Call it only while online.
-  Future<void> prefetchImages(
-    List<int> questionIds, {
-    void Function(int done, int total)? onProgress,
-  }) async {
-    var done = 0;
-    var next = 0;
-    Future<void> worker() async {
-      while (next < questionIds.length) {
-        final id = questionIds[next++];
-        final images = await imagesFor(id, cacheEmpty: true);
-        for (final image in images) {
-          final url = extractImageUrl(image);
-          if (url.startsWith('http://') || url.startsWith('https://')) {
-            try {
-              await ImageCacheService().getOrDownload(url);
-            } catch (_) {}
-          }
-        }
-        done++;
-        onProgress?.call(done, questionIds.length);
-      }
-    }
-
-    await Future.wait(List.generate(4, (_) => worker()));
-  }
-
-  String _imageIdsKey(String subject) => 'exam_img_qids_v1_$subject';
-
-  /// Ids of questions that have a question image, from the last online check.
-  Set<int> imageQuestionIds(String subject) {
-    final raw = _cache.getCacheAllowExpired(_imageIdsKey(subject));
-    return raw is List ? raw.whereType<num>().map((e) => e.toInt()).toSet() : {};
-  }
-
-  /// Online only, at most once a day per subject: remembers which questions
-  /// have a question image, so an exam created offline can skip those whose
-  /// images were never downloaded.
-  Future<void> refreshImageQuestionIds(String subject, List<int> ids) async {
-    if (_cache.getCache(_imageIdsKey(subject)) != null || ids.isEmpty) return;
-    try {
-      final found = <int>{};
-      const chunk = 300;
-      for (var i = 0; i < ids.length; i += chunk) {
-        final part = ids.sublist(i, i + chunk > ids.length ? ids.length : i + chunk);
-        final rows = await _supabase.client
-            .from('question_image_relations')
-            .select('question_id')
-            .eq('is_question_image', true)
-            .inFilter('question_id', part)
-            .timeout(const Duration(seconds: 10));
-        for (final row in List<Map<String, dynamic>>.from(rows)) {
-          final id = row['question_id'];
-          if (id is num) found.add(id.toInt());
-        }
-      }
-      await _cache.setCache(
-          _imageIdsKey(subject), found.toList(), const Duration(days: 1));
-    } catch (_) {}
-  }
-
-  /// True when [questionId] has a question image that is not stored on the
-  /// device, so it would show without its picture while offline.
-  bool missesImageOffline(String subject, int questionId) =>
-      imageQuestionIds(subject).contains(questionId) &&
-      cachedImages(questionId) == null;
 
   /// Image url out of a `question_image_relations` row (same keys the
   /// practice viewer reads).

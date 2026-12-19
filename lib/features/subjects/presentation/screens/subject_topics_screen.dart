@@ -701,7 +701,7 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
     final chip = AnimatedContainer(
       duration: const Duration(milliseconds: 160),
       height: 36,
-      padding: EdgeInsetsDirectional.only(start: 8, end: chevron ? 4 : 8),
+      padding: EdgeInsetsDirectional.only(start: 12, end: chevron ? 6 : 12),
       decoration: BoxDecoration(
         color: on ? Colors.white : Colors.white.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(12),
@@ -822,9 +822,11 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
     );
   }
 
-  /// Under the app bar, one row: "الحلول", "وضع وزاري" (on/off) in the
-  /// middle, then the grouping menu. On the exams page the two side
-  /// buttons do nothing, so they fade out and the switch stays in place.
+  /// Under the app bar, one row. Right side (RTL start): "الحلول" then the
+  /// grouping menu, side by side at their own width. Left side (end): the
+  /// "وضع وزاري" switch. On the exams page the two right buttons do nothing,
+  /// so they fade out and the switch stays in place. On a narrow phone the
+  /// right pair shrinks a little; the switch keeps its size.
   Widget _headerControls(AppProvider provider, bool isTablet) {
     Widget side(Widget child) => IgnorePointer(
           ignoring: _examsMode,
@@ -842,23 +844,32 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
               BoxConstraints(maxWidth: isTablet ? 560 : double.infinity),
           child: Row(children: [
             Expanded(
-              flex: 9,
-              child: side(_headerChip(
-                icon: provider.isAnswersRevealed
-                    ? Icons.visibility_rounded
-                    : Icons.visibility_off_outlined,
-                label: 'الحلول',
-                on: provider.isAnswersRevealed,
-                onTap: () {
-                  provider.toggleAnswersRevealed(!provider.isAnswersRevealed);
-                  setState(() {});
-                },
-              )),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: AlignmentDirectional.centerStart,
+                  child: side(Row(mainAxisSize: MainAxisSize.min, children: [
+                    _headerChip(
+                      icon: provider.isAnswersRevealed
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_outlined,
+                      label: 'الحلول',
+                      on: provider.isAnswersRevealed,
+                      onTap: () {
+                        provider.toggleAnswersRevealed(
+                            !provider.isAnswersRevealed);
+                        setState(() {});
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _viewModeChip(provider),
+                  ])),
+                ),
+              ),
             ),
             const SizedBox(width: 8),
-            Expanded(flex: 14, child: _examsToggle()),
-            const SizedBox(width: 8),
-            Expanded(flex: 11, child: side(_viewModeChip(provider))),
+            _examsToggle(),
           ]),
         ),
       ),

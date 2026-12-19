@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 class PdfLectureRecordingBar extends StatelessWidget {
   /// Approximate width of the [dense] bar, used by the header to decide
   /// whether the drawing options still fit beside it.
-  static const double denseWidth = 300;
+  static const double denseWidth = 336;
 
   final Duration elapsed;
   final bool isPaused;
@@ -12,6 +12,10 @@ class PdfLectureRecordingBar extends StatelessWidget {
   final VoidCallback onFinish;
   final VoidCallback onCancel;
   final bool isSaving;
+
+  /// "رجوع": go back to an earlier point of the recording before saving.
+  /// Shown only while paused; null = not available on this device.
+  final VoidCallback? onRewind;
 
   /// Compact variant shown inside the workspace header (tablets): no outer
   /// margin, tighter padding and a lighter shadow.
@@ -27,6 +31,7 @@ class PdfLectureRecordingBar extends StatelessWidget {
     required this.onCancel,
     this.isSaving = false,
     this.dense = false,
+    this.onRewind,
   });
 
   String _formatDuration(Duration d) {
@@ -77,7 +82,10 @@ class PdfLectureRecordingBar extends StatelessWidget {
         ),
         child: Directionality(
           textDirection: TextDirection.rtl,
-          child: Row(
+          // Narrow phones: the bar shrinks a little instead of overflowing.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               // 1. Pulsing Red Recording Indicator
@@ -134,7 +142,7 @@ class PdfLectureRecordingBar extends StatelessWidget {
                 ),
               ),
 
-              SizedBox(width: dense ? 8 : 14),
+              SizedBox(width: dense || (isPaused && onRewind != null) ? 8 : 14),
 
               // 4. Pause / Resume Button
               IconButton(
@@ -149,6 +157,22 @@ class PdfLectureRecordingBar extends StatelessWidget {
                 tooltip: isPaused ? 'استئناف' : 'إيقاف مؤقت',
                 onPressed: isSaving ? null : onPauseResume,
               ),
+
+              // 4b. Go back in the recording (paused only)
+              if (isPaused && onRewind != null)
+                IconButton(
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 32, minHeight: 32),
+                  icon: const Icon(
+                    Icons.history_rounded,
+                    color: Colors.amber,
+                    size: 20,
+                  ),
+                  tooltip: 'رجوع في التسجيل',
+                  onPressed: isSaving ? null : onRewind,
+                ),
 
               const SizedBox(width: 4),
 
@@ -206,6 +230,7 @@ class PdfLectureRecordingBar extends StatelessWidget {
                 onPressed: isSaving ? null : onCancel,
               ),
             ],
+          ),
           ),
         ),
       ),
