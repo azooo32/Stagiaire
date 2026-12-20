@@ -79,13 +79,14 @@ class _LinksSheetState extends State<_LinksSheet> {
   }
 
   Future<void> _openSubjects() => _run(() async {
-        _subjects = await _repo.fetchStageSubjects(widget.course.stages);
+        _subjects = await _repo.fetchCourseSubjects(widget.course);
         _step = _Step.subject;
       });
 
   Future<void> _pickSubject(Map<String, dynamic> s) => _run(() async {
         _subject = s;
-        final rows = await _repo.fetchTitles((s['id'] as num).toInt());
+        final rows =
+            await _repo.fetchTitles(widget.course, (s['id'] as num).toInt());
         final grouped = <String, List<BankTitleRow>>{};
         for (final r in rows) {
           if (r.name.trim().isEmpty) continue;
@@ -136,6 +137,7 @@ class _LinksSheetState extends State<_LinksSheet> {
         _pickSub = subTitle;
         _chosen.clear();
         _picks = await _repo.fetchBankQuestionList(
+          courseId: widget.course.id,
           subjectId: (_subject!['id'] as num).toInt(),
           title: _title!,
           subTitle: subTitle,
@@ -253,6 +255,22 @@ class _LinksSheetState extends State<_LinksSheet> {
         _Step.questions => _pickSub ?? _title ?? '',
       };
 
+  List<String> get _universities => widget.course.universities;
+
+  String _count(int n) =>
+      _universities.isEmpty || _repo.bankByUniversity
+          ? '$n سؤال'
+          : '$n سؤال (كل الجامعات)';
+
+  /// Says whose questions the lists and their counts are.
+  Widget _universityNote() => _universities.isEmpty
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+          child: Text('أسئلة: ${_universities.join('، ')}',
+              style: pal.style(12.5, weight: FontWeight.w500, color: pal.muted)),
+        );
+
   Widget _tile({
     required IconData icon,
     required String title,
@@ -319,7 +337,10 @@ class _LinksSheetState extends State<_LinksSheet> {
         if (_subjects.isEmpty) {
           return Padding(
             padding: const EdgeInsets.all(24),
-            child: Text('لا توجد بنوك لمرحلة ${widget.course.stagesLabel}',
+            child: Text(
+                _universities.isEmpty
+                    ? 'لا توجد بنوك لمرحلة ${widget.course.stagesLabel}'
+                    : 'لا توجد أسئلة لـ ${widget.course.stagesLabel} في ${_universities.join('، ')}',
                 style: pal.style(13, color: pal.muted)),
           );
         }
@@ -327,6 +348,7 @@ class _LinksSheetState extends State<_LinksSheet> {
           shrinkWrap: true,
           padding: const EdgeInsets.only(bottom: 20),
           children: [
+            _universityNote(),
             for (final s in _subjects)
               _tile(
                 icon: Icons.menu_book_rounded,
@@ -350,7 +372,7 @@ class _LinksSheetState extends State<_LinksSheet> {
               icon: Icons.select_all_rounded,
               color: const Color(0xFF22A66A),
               title: 'ربط المادة كلها',
-              subtitle: '$total سؤال',
+              subtitle: _count(total),
               onTap: () => _save(type: 'subject'),
             ),
             const Divider(height: 1),
@@ -358,8 +380,8 @@ class _LinksSheetState extends State<_LinksSheet> {
               _tile(
                 icon: Icons.topic_outlined,
                 title: entry.key,
-                subtitle:
-                    '${entry.value.fold<int>(0, (a, r) => a + r.totalQuestions)} سؤال',
+                subtitle: _count(entry.value
+                    .fold<int>(0, (a, r) => a + r.totalQuestions)),
                 onTap: () => setState(() {
                   _title = entry.key;
                   _step = _Step.subtitle;
@@ -381,7 +403,7 @@ class _LinksSheetState extends State<_LinksSheet> {
               color: const Color(0xFF22A66A),
               title: 'ربط التايتل كله',
               subtitle:
-                  '${rows.fold<int>(0, (a, r) => a + r.totalQuestions)} سؤال',
+                  _count(rows.fold<int>(0, (a, r) => a + r.totalQuestions)),
               onTap: () => _save(
                 type: 'title',
                 title: _title,
@@ -400,7 +422,7 @@ class _LinksSheetState extends State<_LinksSheet> {
               _tile(
                 icon: Icons.subdirectory_arrow_left_rounded,
                 title: r.subTitle,
-                subtitle: '${r.totalQuestions} سؤال',
+                subtitle: _count(r.totalQuestions),
                 onTap: () => _save(
                   type: 'subtitle',
                   title: _title,

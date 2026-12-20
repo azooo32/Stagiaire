@@ -31,6 +31,28 @@ const List<String> kUniversities = [
   'كلية طب دهوك',
 ];
 
+/// True when [target] (the university text of a question or a subject: one
+/// name, or several separated by , ; / ،) is for [university]. Empty on
+/// either side = for everyone. The bank's rule; the SQL functions
+/// course_bank_titles / course_bank_questions follow it too.
+bool universityMatches(String? target, String? university) {
+  if (target == null || target.trim().isEmpty) return true;
+  if (university == null || university.trim().isEmpty) return true;
+
+  final t = target.trim().toLowerCase();
+  final u = university.trim().toLowerCase();
+  if (t.contains(u) || u.contains(t)) return true;
+  return t
+      .split(RegExp(r'[,;/،]'))
+      .map((p) => p.trim())
+      .any((p) => p.isNotEmpty && (p.contains(u) || u.contains(p)));
+}
+
+/// [universityMatches] for at least one of [universities] (none = no filter).
+bool fitsUniversities(String? target, List<String> universities) =>
+    universities.isEmpty ||
+    universities.any((u) => universityMatches(target, u));
+
 /// Study stages offered at sign-up (email and Google). Stored as free text in
 /// the DB and used to filter content, so keep the spelling exactly as is.
 const List<String> kStages = [

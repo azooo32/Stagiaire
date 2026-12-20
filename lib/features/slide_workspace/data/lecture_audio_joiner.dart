@@ -9,9 +9,9 @@ class LectureAudioPart {
   const LectureAudioPart(this.path, {this.keepMs});
 }
 
-/// Joins the audio files of one lecture recording into a single .m4a,
-/// without re-encoding: native code (MainActivity.kt joinAudio on Android,
-/// AppDelegate.swift LectureAudioJoiner on iOS).
+/// Joins the audio files of one lecture recording into a single .m4a, in
+/// native code: MainActivity.kt joinAudio on Android (no re-encoding),
+/// AppDelegate.swift LectureAudioJoiner on iOS (written again, same settings).
 class LectureAudioJoiner {
   LectureAudioJoiner._();
 

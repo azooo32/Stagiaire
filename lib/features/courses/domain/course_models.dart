@@ -378,7 +378,8 @@ class CourseTree {
 
 /// A row of the `titles` table, for the bank-link picker.
 class BankTitleRow {
-  final int id;
+  /// titles.id; null when the questions have no row in titles.
+  final int? id;
   final String name;
   final String subTitle;
   final int totalQuestions;
@@ -391,7 +392,7 @@ class BankTitleRow {
   });
 
   factory BankTitleRow.fromJson(Map<String, dynamic> j) => BankTitleRow(
-        id: (j['id'] as num).toInt(),
+        id: (j['id'] as num?)?.toInt(),
         name: j['name']?.toString() ?? '',
         subTitle: j['sub_title']?.toString() ?? '',
         totalQuestions: (j['total_questions'] as num?)?.toInt() ?? 0,

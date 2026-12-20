@@ -10,6 +10,8 @@ import '../../../../core/widgets/formatted_explanation.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart'
     show CachedQuestionImage;
 import '../../../practice/presentation/widgets/question_highlights.dart';
+import '../../../practice/presentation/widgets/question_list_sheet.dart';
+import '../../../practice/presentation/widgets/question_nav_bar.dart';
 import '../../../reports/presentation/widgets/submit_report_dialog.dart';
 import '../../../slide_workspace/presentation/screens/pdf_workspace_screen.dart'
     show WorkspacePanBlock;
@@ -27,12 +29,17 @@ class CoursePractice {
 
   /// The page after the last PDF page; null when the lecture has no MCQ.
   /// Students without access see a small locked card instead.
+  /// [universities]: those of the course, the MCQ shows only their questions.
   static Widget Function(BuildContext, double, double)? trailing(
-          CourseItem item, bool hasAccess) =>
+          CourseItem item, bool hasAccess, List<String> universities) =>
       item.links.isEmpty
           ? null
           : (_, width, height) => hasAccess
-              ? CoursePracticeCard(item: item, width: width, height: height)
+              ? CoursePracticeCard(
+                  item: item,
+                  universities: universities,
+                  width: width,
+                  height: height)
               : CoursePracticePeek(item: item, hasAccess: false, width: width);
 }
 
@@ -144,6 +151,9 @@ class CoursePracticePeek extends StatelessWidget {
 /// fixed footer (previous · n of N · next). [height] = the visible area.
 class CoursePracticeCard extends StatefulWidget {
   final CourseItem item;
+
+  /// Universities of the course (empty = no filter).
+  final List<String> universities;
   final double width;
   final double height;
 
@@ -154,6 +164,7 @@ class CoursePracticeCard extends StatefulWidget {
   const CoursePracticeCard({
     super.key,
     required this.item,
+    this.universities = const [],
     required this.width,
     required this.height,
     this.initialQuestions,
@@ -231,7 +242,8 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
       _error = null;
     });
     try {
-      final rows = await CoursesRepository().fetchLectureQuestions(widget.item);
+      final rows = await CoursesRepository().fetchLectureQuestions(widget.item,
+          universities: widget.universities);
       if (!mounted) return;
       final answers =
           Provider.of<AppProvider>(context, listen: false).userAnswers;
@@ -942,94 +954,17 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
     );
   }
 
-  /// Fixed at the bottom, as on the questions page.
-  Widget _footer() {
-    final canNext = _index < _questions.length - 1;
-    final canPrev = _index > 0;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-      decoration: BoxDecoration(
-        color: _surface,
-        border: Border(top: BorderSide(color: _border)),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          // Next (gradient), as on the questions page.
-          _footerButton(
-            label: 'التالي',
-            icon: Icons.chevron_left_rounded,
-            iconAfter: true,
-            onTap: canNext ? () => _go(1) : null,
-            gradient: canNext ? _gradient : null,
-            fg: Colors.white,
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: _surfaceAlt,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: _border),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              const Icon(Icons.format_list_bulleted,
-                  size: 14, color: Color(0xFF3525CD)),
-              const SizedBox(width: 4),
-              Text('${_index + 1} من ${_questions.length}',
-                  style: _cairo(12, weight: FontWeight.w700)),
-            ]),
-          ),
-          _footerButton(
-            label: 'السابق',
-            icon: Icons.chevron_right_rounded,
-            iconAfter: false,
-            onTap: canPrev ? () => _go(-1) : null,
-            color: _dark ? AppColors.surface2 : const Color(0xFFE2DFFF),
-            fg: _dark ? AppColors.text : const Color(0xFF3525CD),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _footerButton({
-    required String label,
-    required IconData icon,
-    required bool iconAfter,
-    required VoidCallback? onTap,
-    List<Color>? gradient,
-    Color? color,
-    required Color fg,
-  }) {
-    final disabled = onTap == null;
-    final textColor = disabled ? Colors.grey.shade500 : fg;
-    final children = [
-      if (!iconAfter) Icon(icon, size: 18, color: textColor),
-      Text(label, style: _cairo(13, weight: FontWeight.w700, color: textColor)),
-      if (iconAfter) Icon(icon, size: 18, color: textColor),
-    ];
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(10),
-        onTap: onTap,
-        child: Container(
-          height: 40,
-          constraints: const BoxConstraints(minWidth: 96),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: disabled
-                ? (_dark ? AppColors.surface2 : Colors.grey.shade200)
-                : (gradient == null ? color : null),
-            gradient: disabled || gradient == null
-                ? null
-                : LinearGradient(colors: gradient),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: children),
+  /// Fixed at the bottom: the same bar as on the questions page.
+  Widget _footer() => QuestionNavBar(
+        index: _index,
+        total: _questions.length,
+        isDark: _dark,
+        onGo: (i) => _go(i - _index),
+        onList: () => showQuestionListSheet(
+          context,
+          questions: _questions,
+          currentIndex: _index,
+          onPick: (i) => _go(i - _index),
         ),
-      ),
-    );
-  }
+      );
 }

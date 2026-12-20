@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/constants/universities.dart';
 import '../../../core/services/cache_service.dart';
 import '../../../core/services/pdf_storage_service.dart';
 import '../../../core/services/supabase_service.dart';
@@ -522,11 +523,13 @@ class CoursesRepository {
   /// nothing. Read again after [_mcqLifespan] or when the lecturer changed
   /// the links; the kept copy is used when the network fails. The file goes
   /// with the PDF (sign-out, access lost: [CourseFileCache]).
-  Future<List<Map<String, dynamic>>> fetchLectureQuestions(
-      CourseItem item) async {
+  /// [universities]: those of the course, see [fetchLinkedQuestions].
+  Future<List<Map<String, dynamic>>> fetchLectureQuestions(CourseItem item,
+      {List<String> universities = const []}) async {
     final sig = [
       for (final l in item.links)
-        '${l.id}|${l.linkType}|${l.subjectName}|${l.title}|${l.subTitle}|${l.questionId}'
+        '${l.id}|${l.linkType}|${l.subjectName}|${l.title}|${l.subTitle}|${l.questionId}',
+      'U:${universities.join(',')}',
     ].join(';');
     File? file;
     Map? saved;
@@ -546,7 +549,8 @@ class CoursesRepository {
       return rowsOf(saved);
     }
     try {
-      final rows = await fetchLinkedQuestions(item.links);
+      final rows =
+          await fetchLinkedQuestions(item.links, universities: universities);
       if (file != null) {
         try {
           await file
@@ -604,9 +608,12 @@ class CoursesRepository {
   /// Questions of a lecture's bank links, in link order. Taken from a bank
   /// kept on the phone when there is one, otherwise from the server (RLS
   /// returns only what the user may read: the linked part for a course
-  /// subscriber). No stage/university filter here: the link decides.
+  /// subscriber). A linked subject, title or subtitle gives only the
+  /// questions of the course's [universities] (empty = all of them); a
+  /// question picked by hand always shows. No stage filter: the link decides.
   Future<List<Map<String, dynamic>>> fetchLinkedQuestions(
-      List<CourseItemLink> links) async {
+      List<CourseItemLink> links,
+      {List<String> universities = const []}) async {
     String exact(String v) => v
         .trim()
         .replaceAll(r'\', r'\\')
@@ -651,6 +658,10 @@ class CoursesRepository {
       if (id != null && seen.add(id)) out.add(r);
     }
 
+    void addOfBank(Map<String, dynamic> r) {
+      if (fitsUniversities(r['university']?.toString(), universities)) add(r);
+    }
+
     for (final link in links) {
       if (link.isQuestion) {
         final r = byId[link.questionId];
@@ -668,7 +679,7 @@ class CoursesRepository {
         for (final r in bank) {
           if (byTitle && _norm(r['title']) != title) continue;
           if (bySub && _norm(r['sub_title']) != sub) continue;
-          add(r);
+          addOfBank(r);
         }
         continue;
       }
@@ -686,7 +697,7 @@ class CoursesRepository {
         final list = (rows as List)
             .map((r) => Map<String, dynamic>.from(r as Map))
             .toList();
-        list.forEach(add);
+        list.forEach(addOfBank);
         if (list.length < pageSize) break;
         from += pageSize;
       }
@@ -697,18 +708,25 @@ class CoursesRepository {
   // ── Bank links ──────────────────────────────────────────────────────────
 
   /// Bank subjects of the course's stages. subjects.stage may list several
-  /// stages; a subject found for two stages is listed once.
-  Future<List<Map<String, dynamic>>> fetchStageSubjects(
-      List<String> stages) async {
+  /// stages; a subject found for two stages is listed once. Only subjects
+  /// with questions of the course's universities, and total_questions counts
+  /// just those.
+  Future<List<Map<String, dynamic>>> fetchCourseSubjects(Course course) async {
     final byId = <int, Map<String, dynamic>>{};
-    for (final stage in stages) {
+    for (final stage in course.stages) {
       final rows = await _db
           .from('subjects')
-          .select('id, name, stage, total_questions')
+          .select(
+              'id, name, stage, university, total_questions, stage_question_counts')
           .ilike('stage', '%$stage%')
           .order('name');
       for (final r in rows as List) {
         final m = Map<String, dynamic>.from(r as Map);
+        if (course.universities.isNotEmpty) {
+          final count = subjectCountFor(m, course.universities);
+          if (count == 0) continue;
+          m['total_questions'] = count;
+        }
         byId[(m['id'] as num).toInt()] = m;
       }
     }
@@ -716,15 +734,61 @@ class CoursesRepository {
       ..sort((a, b) => a['name'].toString().compareTo(b['name'].toString()));
   }
 
-  Future<List<BankTitleRow>> fetchTitles(int subjectId) async {
-    final rows = await _db
+  /// Questions of a bank subject that are for [universities], from
+  /// subjects.stage_question_counts ("<university>|<stage>": count, kept by
+  /// the database). A subject without those counts gives its whole total.
+  static int subjectCountFor(
+      Map<String, dynamic> subject, List<String> universities) {
+    if (!fitsUniversities(subject['university']?.toString(), universities)) {
+      return 0;
+    }
+    final counts = subject['stage_question_counts'];
+    if (counts is! Map || counts.isEmpty) {
+      return (subject['total_questions'] as num?)?.toInt() ?? 0;
+    }
+    var n = 0;
+    counts.forEach((key, count) {
+      if (count is num &&
+          fitsUniversities(key.toString().split('|').first, universities)) {
+        n += count.toInt();
+      }
+    });
+    return n;
+  }
+
+  /// False when the database does not have course_bank_titles /
+  /// course_bank_questions yet (SQL of 2026-12-20 not run): the lecturer
+  /// then sees the questions of every university while linking.
+  bool bankByUniversity = true;
+
+  /// Runs the per-course function; null if the database does not know it.
+  Future<List?> _courseBank(String function, Map<String, dynamic> params) async {
+    try {
+      final rows = await _db.rpc(function, params: params) as List;
+      bankByUniversity = true;
+      return rows;
+    } on PostgrestException catch (e) {
+      if (e.code != 'PGRST202' && e.code != '42883') rethrow;
+      bankByUniversity = false;
+      return null;
+    }
+  }
+
+  /// Titles and subtitles of a bank subject that hold questions of the
+  /// course's universities, with the count of those questions.
+  Future<List<BankTitleRow>> fetchTitles(Course course, int subjectId) async {
+    final rows = await _courseBank('course_bank_titles', {
+          'p_course_id': course.id,
+          'p_subject_id': subjectId,
+        }) ??
+        await _db
         .from('titles')
         .select(
             'id, name, sub_title, total_questions, title_order, subtitle_order')
         .eq('subject_id', subjectId)
         .order('title_order')
         .order('subtitle_order');
-    return (rows as List)
+    return rows
         .map((r) => BankTitleRow.fromJson(Map<String, dynamic>.from(r as Map)))
         .toList();
   }
@@ -755,16 +819,21 @@ class CoursesRepository {
 
   /// Questions of one bank title (or one of its subtitles) for the
   /// lecturer to pick from: id, the start of the text, subtitle, source.
+  /// Only those of the course's universities.
   Future<List<BankQuestionPick>> fetchBankQuestionList({
+    required String courseId,
     required int subjectId,
     required String title,
     String? subTitle,
   }) async {
-    final rows = await _db.rpc('course_bank_question_list', params: {
+    final params = {
       'p_subject_id': subjectId,
       'p_title': title,
       'p_sub_title': subTitle,
-    }) as List;
+    };
+    final rows = await _courseBank(
+            'course_bank_questions', {'p_course_id': courseId, ...params}) ??
+        await _db.rpc('course_bank_question_list', params: params) as List;
     return [
       for (final r in rows)
         BankQuestionPick(

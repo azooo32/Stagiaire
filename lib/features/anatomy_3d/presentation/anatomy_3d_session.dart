@@ -863,13 +863,18 @@ class Anatomy3DSession extends ChangeNotifier {
     viewer?.cmd({'cmd': 'recording', 'on': true});
   }
 
-  /// Ends the recording; null/empty = nothing 3D happened.
-  List<Map<String, dynamic>>? stopTrack() {
-    final t = _track;
+  /// Ends the recording and drops its track.
+  void stopTrack() {
     _track = null;
     _trackClock = null;
     viewer?.cmd({'cmd': 'recording', 'on': false});
-    if (t == null || t.isEmpty) return null;
+  }
+
+  /// A copy of the track so far, ready to save; null = nothing 3D happened.
+  /// The recording goes on until [stopTrack], so a failed save loses nothing.
+  List<Map<String, dynamic>>? trackSnapshot() {
+    final t = List.of(_track ?? const <Map<String, dynamic>>[]);
+    if (t.isEmpty) return null;
     // Pen strokes are dated back to their start: keep the track in time
     // order (same time = recording order).
     final order = {for (var i = 0; i < t.length; i++) t[i]: i};

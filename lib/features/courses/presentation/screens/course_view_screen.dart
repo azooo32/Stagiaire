@@ -197,7 +197,7 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
 
   Widget Function(BuildContext, double, double)? _practicePage(
           CourseItem item) =>
-      CoursePractice.trailing(item, _hasAccess);
+      CoursePractice.trailing(item, _hasAccess, _course.universities);
 
   /// On the phone: opens it. Not yet: downloads it (shown in its row, and
   /// in a notification outside the app), then opens it if he is still here.

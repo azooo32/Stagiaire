@@ -3454,9 +3454,10 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
     });
 
     try {
-      _recordTimer?.cancel();
+      // The timer and the 3D track end only once the lecture is saved: after
+      // a failed save the lecturer can save again or continue recording.
       _recordStopwatch?.stop();
-      final track3d = _anatomy3d?.stopTrack();
+      final track3d = _anatomy3d?.trackSnapshot();
 
       await _closeRecordSegment();
       final recordedFile = await _joinedRecordingFile();
@@ -3497,6 +3498,8 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         slide.strokes.removeWhere((s) => s is SlideStroke && s.audioTimeMs != null);
       }
 
+      _recordTimer?.cancel();
+      _anatomy3d?.stopTrack();
       _isRecordingLecture = false;
       _isPausedLecture = false;
       _isSavingLecture = false;

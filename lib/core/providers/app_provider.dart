@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform, setEquals;
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../constants/universities.dart';
 import '../models/subject.dart';
 import '../models/question.dart';
 import '../services/supabase_service.dart';
@@ -1420,26 +1421,8 @@ class AppProvider extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Checks whether a target university (from a Subject or Question) matches the student's university.
   /// Supports multiple universities separated by comma, semicolon, or slash.
-  bool matchesUniversity(String? targetUniv, String? userUniv) {
-    if (targetUniv == null || targetUniv.trim().isEmpty) return true;
-    if (userUniv == null || userUniv.trim().isEmpty) return true;
-
-    final t = targetUniv.trim().toLowerCase();
-    final u = userUniv.trim().toLowerCase();
-
-    if (t == u || t.contains(u) || u.contains(t)) return true;
-
-    final parts =
-        targetUniv.split(RegExp(r'[,;/،]')).map((p) => p.trim().toLowerCase());
-    for (final part in parts) {
-      if (part.isNotEmpty &&
-          (part == u || part.contains(u) || u.contains(part))) {
-        return true;
-      }
-    }
-
-    return false;
-  }
+  bool matchesUniversity(String? targetUniv, String? userUniv) =>
+      universityMatches(targetUniv, userUniv);
 
   /// Returns subjects filtered by student's stage and university (with admin override if needed).
   List<Subject> get filteredSubjects {

@@ -411,7 +411,7 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
         context,
         item: item,
         canManageLectures: true,
-        trailingBuilder: CoursePractice.trailing(item, true),
+        trailingBuilder: CoursePractice.trailing(item, true, _course.universities),
       );
 
   Future<void> _moveItemToFolder(CourseItem item) async {

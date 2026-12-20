@@ -103,7 +103,7 @@ import UIKit
       LectureAudioJoiner.join(parts: parts, outPath: out) { error in
         DispatchQueue.main.async {
           if let error = error {
-            result(FlutterError(code: "join", message: error.localizedDescription, details: nil))
+            result(FlutterError(code: "join", message: error.localizedDescription, details: "\(error)"))
           } else {
             result(out)
           }
@@ -200,15 +200,97 @@ import UIKit
 
 // MARK: - Lecture audio parts → one file
 
-/// Joins lecture audio parts (AAC .m4a, same settings) into one .m4a without
-/// re-encoding (passthrough). A part with "keepMs" keeps only its first
-/// keepMs milliseconds; without it the whole part is kept.
+/// Joins lecture audio parts (.m4a) into one .m4a. A part with "keepMs" keeps
+/// only its first keepMs milliseconds; without it the whole part is kept.
+///
+/// The parts are decoded and written again with the recording settings. A
+/// passthrough export (no re-encoding) is refused by iOS for these parts:
+/// "Operation Stopped".
 enum LectureAudioJoiner {
+  /// Same as _kLectureRecordConfig in pdf_workspace_screen.dart.
+  private static let bitRate = 64000
+
   static func join(parts: [[String: Any]], outPath: String, done: @escaping (Error?) -> Void) {
-    func fail(_ code: Int, _ message: String) -> NSError {
-      return NSError(domain: "audio_edit", code: code,
-                     userInfo: [NSLocalizedDescriptionKey: message])
+    DispatchQueue.global(qos: .userInitiated).async {
+      let outURL = URL(fileURLWithPath: outPath)
+      do {
+        // The pool closes the written file before it is checked.
+        let seconds = try autoreleasepool { try encode(parts: parts, to: outURL) }
+        try check(outURL, seconds: seconds)
+        done(nil)
+      } catch {
+        NSLog("Lecture audio join failed, trying the export: \(error)")
+        export(parts: parts, to: outURL, done: done)
+      }
     }
+  }
+
+  private static func fail(_ code: Int, _ message: String) -> NSError {
+    return NSError(domain: "audio_edit", code: code,
+                   userInfo: [NSLocalizedDescriptionKey: message])
+  }
+
+  /// Writes the parts one after the other to [outURL]; returns the length
+  /// written, in seconds.
+  private static func encode(parts: [[String: Any]], to outURL: URL) throws -> Double {
+    try? FileManager.default.removeItem(at: outURL)
+    var output: AVAudioFile?
+    var written: AVAudioFramePosition = 0
+    for part in parts {
+      guard let path = part["path"] as? String else { continue }
+      let input = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+      let format = input.processingFormat
+      var end = input.length
+      if let keepMs = part["keepMs"] as? NSNumber {
+        end = min(end, AVAudioFramePosition(keepMs.doubleValue * format.sampleRate / 1000))
+      }
+      if end <= 0 { continue }
+
+      let file: AVAudioFile
+      if let opened = output {
+        file = opened
+      } else {
+        file = try AVAudioFile(forWriting: outURL, settings: [
+          AVFormatIDKey: kAudioFormatMPEG4AAC,
+          AVSampleRateKey: format.sampleRate,
+          AVNumberOfChannelsKey: format.channelCount,
+          AVEncoderBitRateKey: bitRate,
+        ])
+        output = file
+      }
+      guard file.processingFormat == format else {
+        throw fail(5, "the parts have different formats")
+      }
+      guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 65536) else {
+        throw fail(6, "no audio buffer")
+      }
+      while input.framePosition < end {
+        let left = end - input.framePosition
+        let count = AVAudioFrameCount(min(left, AVAudioFramePosition(buffer.frameCapacity)))
+        try input.read(into: buffer, frameCount: count)
+        if buffer.frameLength == 0 { break }
+        try file.write(from: buffer)
+        written += AVAudioFramePosition(buffer.frameLength)
+      }
+    }
+    guard let file = output, written > 0 else {
+      throw fail(2, "no audio in the parts")
+    }
+    return Double(written) / file.processingFormat.sampleRate
+  }
+
+  /// The parts are deleted after the lecture is saved, so the new file must
+  /// open and hold all of the audio.
+  private static func check(_ url: URL, seconds: Double) throws {
+    let file = try AVAudioFile(forReading: url)
+    let length = Double(file.length) / file.processingFormat.sampleRate
+    if length < seconds - 0.5 {
+      throw fail(7, "joined file is too short: \(length)s of \(seconds)s")
+    }
+  }
+
+  /// Second way, when [encode] fails: the system export (bigger file).
+  private static func export(parts: [[String: Any]], to outURL: URL, done: @escaping (Error?) -> Void) {
     let composition = AVMutableComposition()
     guard let track = composition.addMutableTrack(
       withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -239,20 +321,19 @@ enum LectureAudioJoiner {
       done(fail(2, "no audio in the parts"))
       return
     }
-    let outURL = URL(fileURLWithPath: outPath)
     try? FileManager.default.removeItem(at: outURL)
-    guard let export = AVAssetExportSession(
-      asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+    guard let session = AVAssetExportSession(
+      asset: composition, presetName: AVAssetExportPresetAppleM4A) else {
       done(fail(3, "export not available"))
       return
     }
-    export.outputURL = outURL
-    export.outputFileType = .m4a
-    export.exportAsynchronously {
-      if export.status == .completed {
+    session.outputURL = outURL
+    session.outputFileType = .m4a
+    session.exportAsynchronously {
+      if session.status == .completed {
         done(nil)
       } else {
-        done(export.error ?? fail(4, "export failed"))
+        done(session.error ?? fail(4, "export failed"))
       }
     }
   }
