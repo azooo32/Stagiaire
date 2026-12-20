@@ -140,7 +140,10 @@ class _CoursesTabViewState extends State<CoursesTabView> {
             border: Border.all(color: pal.border),
           ),
           child: Row(children: [
-            CourseCover(path: c.coverPath, size: 50),
+            CourseCover(
+              path: c.coverPath,
+              height: MediaQuery.sizeOf(context).shortestSide >= 600 ? 72 : 52,
+            ),
             const SizedBox(width: 14),
             Expanded(
               child: Column(

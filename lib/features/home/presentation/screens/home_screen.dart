@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import '../../../../core/providers/app_provider.dart';
+import '../../../../core/services/activation_contact.dart';
 import '../../../../core/theme/colors.dart';
 import '../../../../core/models/subject.dart';
 import '../../../../core/models/question.dart';
@@ -1347,18 +1347,8 @@ class HomeScreen extends StatelessWidget {
                     ),
                   ),
                   ElevatedButton.icon(
-                    onPressed: () async {
-                      final Uri url = Uri.parse('https://t.me/Subscribemoh');
-                      try {
-                        if (await canLaunchUrl(url)) {
-                          await launchUrl(url, mode: LaunchMode.externalApplication);
-                        } else {
-                          await launchUrl(url);
-                        }
-                      } catch (e) {
-                        print('Could not launch Telegram: $e');
-                      }
-                    },
+                    onPressed: () => openActivation(
+                        message: bankActivationMessage(displayName)),
                     icon: const FaIcon(FontAwesomeIcons.telegram, size: 16, color: Colors.white),
                     label: const Text(
                       'تفعيل الاشتراك',

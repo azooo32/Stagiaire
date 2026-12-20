@@ -200,19 +200,6 @@ class CoursesRepository {
     return path;
   }
 
-  /// The lecturer's photo on the course card (one per course).
-  Future<String> setLecturerPhoto(Course course, File image) async {
-    final path = await CourseStorage.uploadLecturerPhoto(course.id, image);
-    await _db
-        .from('courses')
-        .update({'lecturer_photo_path': path}).eq('id', course.id);
-    final old = course.lecturerPhotoPath;
-    if (old != null && old.isNotEmpty && old != path) {
-      await CourseStorage.removePaths([old]);
-    }
-    return path;
-  }
-
   /// Lecturer: draft <-> pending_review. Owner: any status.
   /// Price and minimum: the owner only (the database refuses others).
   Future<void> setCoursePrice(String courseId,
@@ -221,6 +208,14 @@ class CoursesRepository {
       'list_price': listPrice,
       'min_price': minPrice,
     }).eq('id', courseId);
+  }
+
+  /// The Telegram account that activates this course (null = the main one).
+  /// The owner only (the database refuses others).
+  Future<void> setActivationTelegram(String courseId, String? account) async {
+    await _db
+        .from('courses')
+        .update({'activation_telegram': account}).eq('id', courseId);
   }
 
   /// Discount: the owner and the admins. [offerPrice] null removes it;
@@ -506,14 +501,62 @@ class CoursesRepository {
   }
 
   /// Saves this user's stars (1-5) for a course he is subscribed to.
-  /// RLS refuses non-subscribers and the course's own lecturers.
-  Future<void> rateCourse(String courseId, int stars) async {
+  /// RLS refuses non-subscribers and the course's own lecturers. [comment]:
+  /// his opinion, '' removes it, null leaves it as it is.
+  Future<void> rateCourse(String courseId, int stars, {String? comment}) async {
     final uid = _uid;
     if (uid == null) throw const AuthException('سجّل الدخول أولاً');
+    final text = comment?.trim();
     await _db.from('course_ratings').upsert(
-      {'course_id': courseId, 'user_id': uid, 'stars': stars},
+      {
+        'course_id': courseId,
+        'user_id': uid,
+        'stars': stars,
+        if (text != null) 'comment': text.isEmpty ? null : text,
+      },
       onConflict: 'course_id,user_id',
     );
+  }
+
+  /// What this user sent for a course before.
+  Future<MyCourseReview> fetchMyReview(String courseId) async {
+    final uid = _uid;
+    if (uid == null) throw const AuthException('سجّل الدخول أولاً');
+    Future<Map<String, dynamic>?> read(String columns) => _db
+        .from('course_ratings')
+        .select(columns)
+        .eq('course_id', courseId)
+        .eq('user_id', uid)
+        .maybeSingle();
+    try {
+      final row = await read('stars, comment');
+      return MyCourseReview(
+        stars: (row?['stars'] as num?)?.toInt(),
+        comment: row?['comment']?.toString() ?? '',
+      );
+    } on PostgrestException catch (e) {
+      if (!_isMissing(e, 'comment')) rethrow;
+      final row = await read('stars');
+      return MyCourseReview(
+          stars: (row?['stars'] as num?)?.toInt(), canComment: false);
+    }
+  }
+
+  /// The ratings and opinions of a course, newest first. The owner and the
+  /// course's lecturers only (the database refuses others).
+  Future<List<CourseReview>> fetchReviews(String courseId) async {
+    try {
+      final rows = await _db
+          .rpc('course_reviews', params: {'p_course_id': courseId}) as List;
+      return [
+        for (final r in rows)
+          CourseReview.fromJson(Map<String, dynamic>.from(r as Map)),
+      ];
+    } on PostgrestException catch (e) {
+      if (e.code != 'PGRST202' && e.code != '42883') rethrow;
+      throw const PostgrestException(
+          message: 'صفحة الآراء غير مفعّلة في قاعدة البيانات بعد.');
+    }
   }
 
   // ── Practice questions inside the PDF ───────────────────────────────────

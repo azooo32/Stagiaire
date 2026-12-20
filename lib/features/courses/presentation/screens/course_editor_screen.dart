@@ -129,27 +129,6 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
     if (mounted) setState(() => _busy = null);
   }
 
-  Future<void> _pickLecturerPhoto() async {
-    final res = await FilePicker.platform.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['jpg', 'jpeg', 'png', 'webp'],
-    );
-    final path = res?.files.single.path;
-    if (path == null || !mounted) return;
-    // Made small before upload; this only stops huge files.
-    if ((res!.files.single.size) > 20 * 1024 * 1024) {
-      showCourseSnack(context, 'الصورة أكبر من 20 ميغا', error: true);
-      return;
-    }
-    setState(() => _busy = 'جاري رفع صورة المحاضر...');
-    await _act(() async {
-      final newPath = await _repo.setLecturerPhoto(_course, File(path));
-      CourseCover.forget(newPath);
-      CourseCover.forget(_course.lecturerPhotoPath);
-    }, done: 'تم تغيير صورة المحاضر');
-    if (mounted) setState(() => _busy = null);
-  }
-
   Future<void> _submitForReview() async {
     if (_tree.items.isEmpty) {
       showCourseSnack(context, 'أضف محاضرة واحدة على الأقل قبل الإرسال');
@@ -481,11 +460,6 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
           onPressed: _busy == null ? _pickCover : null,
         ),
         IconButton(
-          tooltip: 'صورة المحاضر',
-          icon: const Icon(Icons.account_circle_outlined),
-          onPressed: _busy == null ? _pickLecturerPhoto : null,
-        ),
-        IconButton(
           tooltip: 'تعديل بيانات الكورس',
           icon: const Icon(Icons.edit_outlined),
           onPressed: _busy == null ? _editCourse : null,
@@ -602,7 +576,7 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(children: [
-            CourseCover(path: _course.coverPath, size: 44),
+            CourseCover(path: _course.coverPath, height: 44),
             const SizedBox(width: 10),
             pal.statusChip(status),
             const SizedBox(width: 8),
@@ -671,7 +645,8 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
           Text('بطاقة الكورس في صفحة الاستكشاف',
               style: pal.style(14.5, weight: FontWeight.w800)),
           const SizedBox(height: 2),
-          Text('هكذا يراها الطلاب: صورة الغلاف في الخلفية وصورتك أمامها.',
+          Text(
+              'هكذا يراها الطلاب. صورة المحاضر تؤخذ من صفحته الشخصية (البروفايل).',
               style: pal.style(12, weight: FontWeight.w500, color: pal.muted)),
           const SizedBox(height: 12),
           Center(
@@ -679,9 +654,8 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
               constraints: const BoxConstraints(maxWidth: 380),
               // No onTap: a preview only, it opens nothing.
               child: CourseExploreCard(
-                // A new key after a picture change re-reads both images.
-                key: ValueKey(
-                    '${_course.coverPath}|${_course.lecturerPhotoPath}'),
+                // A new key after a cover change re-reads it.
+                key: ValueKey(_course.coverPath),
                 data: StudentCourse(
                   course: _course,
                   lecturerName: card.lecturerName,
@@ -700,9 +674,6 @@ class _CourseEditorScreenState extends State<CourseEditorScreen> {
           const SizedBox(height: 12),
           Row(children: [
             pick('صورة الغلاف', Icons.image_outlined, _pickCover),
-            const SizedBox(width: 10),
-            pick('صورة المحاضر', Icons.account_circle_outlined,
-                _pickLecturerPhoto),
           ]),
         ],
       ),

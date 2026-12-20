@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/providers/app_provider.dart';
+import '../../../../core/services/activation_contact.dart';
 import '../../domain/course_models.dart';
 import '../widgets/course_bundle_card.dart';
 import '../widgets/course_explore_card.dart';
@@ -26,12 +26,15 @@ class BundleViewScreen extends StatelessWidget {
     required this.courses,
   });
 
-  Future<void> _activate() async {
-    final url = Uri.parse('https://t.me/Subscribemoh');
-    try {
-      await launchUrl(url, mode: LaunchMode.externalApplication);
-    } catch (_) {}
-  }
+  /// Telegram with the message written: bundle, its courses and the price
+  /// the button shows.
+  Future<void> _activate() => openActivation(
+        message: bundleActivationMessage(
+          bundle: bundle.title,
+          courses: [for (final c in courses) c.course.title],
+          price: formatCoursePrice(bundle.myPrice),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {

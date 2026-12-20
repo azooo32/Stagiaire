@@ -167,7 +167,7 @@ class _MyCoursesScreenState extends State<MyCoursesScreen> {
           ),
           child: Row(
             children: [
-              CourseCover(path: c.coverPath, size: 48),
+              CourseCover(path: c.coverPath, height: 44),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(

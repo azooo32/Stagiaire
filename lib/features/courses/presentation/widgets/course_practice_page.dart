@@ -6,6 +6,7 @@ import '../../../../core/models/question.dart';
 import '../../../../core/providers/app_provider.dart';
 import '../../../../core/services/supabase_service.dart';
 import '../../../../core/theme/colors.dart';
+import '../../../../core/utils/first_word_direction.dart';
 import '../../../../core/widgets/formatted_explanation.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart'
     show CachedQuestionImage;
@@ -773,6 +774,7 @@ class _CoursePracticeCardState extends State<CoursePracticeCard> {
           _fs,
           textColor: _text,
           textAlign: TextAlign.justify,
+          textDirection: firstWordDirection(q.text),
           isSelectable: false,
         );
     if (!_highlightMode && !_eraserMode) return text(const []);

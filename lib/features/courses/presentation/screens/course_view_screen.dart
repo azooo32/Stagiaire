@@ -1,17 +1,19 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../../core/providers/app_provider.dart';
+import '../../../../core/services/activation_contact.dart';
 import '../../../../core/services/supabase_service.dart';
 import '../../data/courses_repository.dart';
 import '../../domain/course_models.dart';
 import '../course_pdf_opener.dart';
 import '../widgets/course_explore_card.dart';
 import '../widgets/course_palette.dart';
+import '../widgets/course_rating_sheet.dart';
 import '../widgets/course_practice_page.dart';
 import '../widgets/course_price_sheet.dart';
 import '../widgets/course_storage_image.dart';
@@ -27,6 +29,10 @@ class CourseViewScreen extends StatefulWidget {
   @visibleForTesting
   final CourseTree? initialTree;
 
+  /// The signed-in user, for tests.
+  @visibleForTesting
+  final String? testUserId;
+
   /// Shows these downloads as running (screenshots and tests).
   @visibleForTesting
   final Map<String, CourseDownload>? debugDownloads;
@@ -35,6 +41,7 @@ class CourseViewScreen extends StatefulWidget {
     super.key,
     required this.course,
     this.initialTree,
+    this.testUserId,
     this.debugDownloads,
   });
 
@@ -70,37 +77,46 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
   bool _loading = true;
   String? _error;
   late StudentCourse _sc = widget.course;
-  bool _savingRating = false;
   bool _treeLoaded = false; // until then the header shows the card's numbers
 
   Course get _course => _sc.course;
   bool get _hasAccess => _sc.hasAccess;
 
-  /// Subscribers rate; the course's own lecturer and the owner do not.
-  bool get _canRate {
-    if (!_hasAccess) return false;
-    if (Provider.of<AppProvider>(context, listen: false).isOwner) return false;
-    final uid = SupabaseService().client.auth.currentUser?.id;
-    return uid != null && uid != _course.lecturerId;
-  }
+  String? get _uid =>
+      widget.testUserId ?? SupabaseService().client.auth.currentUser?.id;
 
-  Future<void> _rate(int stars) async {
-    if (_savingRating || stars == _sc.myRating) return;
-    final before = _sc;
-    setState(() {
-      _sc = _sc.withMyRating(stars);
-      _savingRating = true;
-    });
-    try {
-      await _repo.rateCourse(_course.id, stars);
-      if (mounted) showCourseSnack(context, 'شكراً، تم حفظ تقييمك');
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _sc = before);
-      showCourseSnack(context, courseErrorText(e), error: true);
-    } finally {
-      if (mounted) setState(() => _savingRating = false);
+  /// The course is his own: he never rates it (the database refuses too).
+  bool get _isMine => _uid != null && _uid == _course.lecturerId;
+
+  /// Subscribers rate; the course's own lecturer and the owner do not.
+  bool get _canRate =>
+      _hasAccess &&
+      _uid != null &&
+      !_isMine &&
+      !Provider.of<AppProvider>(context, listen: false).isOwner;
+
+  /// The star button: a subscriber rates. The course's lecturer is told he
+  /// cannot rate his own course; he and the owner read what students sent.
+  Future<void> _openRating() async {
+    final dark = Provider.of<AppProvider>(context, listen: false).isDarkTheme;
+    if (!_canRate) {
+      return showCourseReviewsSheet(
+        context,
+        dark: dark,
+        notice: _isMine ? 'أنت صاحب الكورس، لا يمكنك التقييم.' : null,
+        load: () => _repo.fetchReviews(_course.id),
+      );
     }
+    final stars = await showCourseRatingSheet(
+      context,
+      dark: dark,
+      load: () => _repo.fetchMyReview(_course.id),
+      save: (stars, comment) =>
+          _repo.rateCourse(_course.id, stars, comment: comment),
+    );
+    if (stars == null || !mounted) return;
+    setState(() => _sc = _sc.withMyRating(stars));
+    showCourseSnack(context, 'شكراً، تم حفظ تقييمك');
   }
 
   @override
@@ -296,6 +312,20 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
     );
   }
 
+  /// Telegram, at this course's account, with the message written: course,
+  /// lecturer and the price the button shows (after any discount).
+  Future<void> _activate() {
+    final price = _course.price ?? 0;
+    return openActivation(
+      account: _course.activationTelegram,
+      message: courseActivationMessage(
+        course: _course.title,
+        lecturer: _sc.lecturerName,
+        price: price > 0 ? formatCoursePrice(price) : null,
+      ),
+    );
+  }
+
   void _showLocked() {
     final dark = Provider.of<AppProvider>(context, listen: false).isDarkTheme;
     showDialog<void>(
@@ -319,12 +349,7 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
                 style: TextStyle(fontFamily: 'Cairo', color: Colors.grey)),
           ),
           ElevatedButton.icon(
-            onPressed: () async {
-              final url = Uri.parse('https://t.me/Subscribemoh');
-              try {
-                await launchUrl(url, mode: LaunchMode.externalApplication);
-              } catch (_) {}
-            },
+            onPressed: _activate,
             icon: const FaIcon(FontAwesomeIcons.telegram,
                 size: 16, color: Colors.white),
             label: const Text('تفعيل الاشتراك',
@@ -435,6 +460,7 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
     ].join('  ·  ');
     final avg = _sc.ratingAvg;
     final rated = avg != null && _sc.ratingCount > 0;
+    final coverH = MediaQuery.sizeOf(context).width >= 600 ? 64.0 : 46.0;
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -453,15 +479,16 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
         ),
       ),
       child: Row(children: [
+        // The whole cover, small (same shape as on the explore card).
         SizedBox(
-          width: 60,
-          height: 52,
+          width: coverH * kCourseCoverRatio + 8,
+          height: coverH,
           child: Stack(clipBehavior: Clip.none, children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(10),
               child: SizedBox(
-                width: 52,
-                height: 52,
+                width: coverH * kCourseCoverRatio,
+                height: coverH,
                 child: CourseStorageImage(
                   path: _course.coverPath,
                   placeholder: CoverPlaceholder(seed: _course.id, iconSize: 50),
@@ -494,7 +521,7 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
                   style: pal.style(14, weight: FontWeight.w700)),
               const SizedBox(height: 2),
               Text(facts,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style:
                       pal.style(12, weight: FontWeight.w500, color: pal.muted)),
@@ -502,13 +529,13 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
           ),
         ),
         const SizedBox(width: 8),
-        // Stars: shows the average; a subscriber taps to give his own.
+        // Stars: "قيّم" until he rates, then the average.
         Material(
           color: pal.card,
           borderRadius: BorderRadius.circular(10),
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
-            onTap: _canRate ? () => _showRateSheet(pal) : null,
+            onTap: _openRating,
             child: Container(
               height: 36,
               padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -526,7 +553,9 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  rated ? avg.toStringAsFixed(1) : 'قيّم',
+                  _canRate && (_sc.myRating ?? 0) == 0
+                      ? 'قيّم'
+                      : (rated ? avg.toStringAsFixed(1) : 'الآراء'),
                   style: pal.style(13, weight: FontWeight.w700),
                 ),
               ]),
@@ -535,47 +564,6 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
         ),
       ]),
     );
-  }
-
-  /// Five big stars in a sheet; one tap saves.
-  Future<void> _showRateSheet(CoursePalette pal) async {
-    final stars = await showModalBottomSheet<int>(
-      context: context,
-      backgroundColor: pal.card,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text((_sc.myRating ?? 0) > 0 ? 'تقييمك للكورس' : 'قيّم الكورس',
-                style: pal.style(17, weight: FontWeight.w800)),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              textDirection: TextDirection.ltr,
-              children: [
-                for (var i = 1; i <= 5; i++)
-                  IconButton(
-                    iconSize: 40,
-                    tooltip: '$i',
-                    onPressed: () => Navigator.pop(ctx, i),
-                    icon: Icon(
-                      i <= (_sc.myRating ?? 0)
-                          ? Icons.star_rounded
-                          : Icons.star_outline_rounded,
-                      color: const Color(0xFFF5A623),
-                    ),
-                  ),
-              ],
-            ),
-          ]),
-        ),
-      ),
-    );
-    if (stars != null && mounted) await _rate(stars);
   }
 
   /// Above the lectures: the title and the list / grid switch; inside a
@@ -866,12 +854,132 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
     );
   }
 
-  Widget _header(CoursePalette pal) {
+  /// The full card of a course he has not subscribed to. The cover keeps the
+  /// shape it has on the explore card, so the whole picture shows: over the
+  /// text on a phone, beside it on a wide screen (there a full-width cover
+  /// would fill the page).
+  Widget _header(CoursePalette pal) =>
+      LayoutBuilder(builder: (_, box) => _headerCard(pal, box.maxWidth));
+
+  Widget _headerCard(CoursePalette pal, double width) {
+    final wide = width >= 640;
     const avatar = 64.0;
     final voiceMs = _treeLoaded
         ? _tree.items.fold<int>(0, (sum, i) => sum + i.voiceMs)
         : _sc.voiceMs;
     final pdfs = _treeLoaded ? _tree.items.length : _sc.pdfCount;
+    final cover = AspectRatio(
+      aspectRatio: kCourseCoverRatio,
+      child: CourseStorageImage(
+        path: _course.coverPath,
+        placeholder: CoverPlaceholder(seed: _course.id, iconSize: 150),
+      ),
+    );
+    final photo = LecturerAvatar(
+      dark: pal.dark,
+      photoPath: _course.lecturerPhotoPath,
+      name: _sc.lecturerName,
+      size: avatar,
+      ringColor: pal.card,
+      ringWidth: 3,
+    );
+    final info = Padding(
+      padding: EdgeInsets.fromLTRB(16, wide ? 16 : 8, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            // On a phone the photo hangs here from the cover.
+            padding: EdgeInsetsDirectional.only(start: wide ? 0 : avatar + 10),
+            child: Row(children: [
+              if (wide) ...[photo, const SizedBox(width: 10)],
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_sc.lecturerName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: pal.style(14.5, weight: FontWeight.w800)),
+                    Text(_course.stagesLabel,
+                        style: pal.style(12,
+                            weight: FontWeight.w600, color: pal.muted)),
+                  ],
+                ),
+              ),
+              _hasAccess
+                  ? pal.badge('مشترك', const Color(0xFF22A66A))
+                  : pal.badge('مقفل', const Color(0xFF94A3B8)),
+            ]),
+          ),
+          const SizedBox(height: 14),
+          // English reads from the left, Arabic from the right.
+          SizedBox(
+            width: double.infinity,
+            child: Text(
+              _course.title,
+              textDirection: textDirectionOf(_course.title),
+              textAlign: TextAlign.start,
+              style:
+                  pal.style(18, weight: FontWeight.w900).copyWith(height: 1.35),
+            ),
+          ),
+          if (_course.description.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: Text(_course.description,
+                  textDirection: textDirectionOf(_course.description),
+                  textAlign: TextAlign.start,
+                  style: pal
+                      .style(13.5, weight: FontWeight.w500, color: pal.muted)
+                      .copyWith(height: 1.6)),
+            ),
+          ],
+          const SizedBox(height: 14),
+          _statsStrip(pal, voiceMs: voiceMs, pdfs: pdfs),
+          if (!_hasAccess) ...[
+            const SizedBox(height: 14),
+            Text(
+              _tree.items.any((i) => i.isFreePreview)
+                  ? 'يمكنك فتح المحاضرات المجانية. باقي المحاضرات تُفتح بعد الاشتراك.'
+                  : 'تُفتح المحاضرات بعد الاشتراك بالكورس.',
+              style: pal.style(12.5, weight: FontWeight.w600),
+            ),
+            if (_course.offerActive) ...[
+              const SizedBox(height: 10),
+              _offerLine(pal),
+            ],
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: FilledButton.icon(
+                style: FilledButton.styleFrom(
+                  backgroundColor: CoursePalette.primary,
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(13)),
+                ),
+                onPressed: _activate,
+                icon: const FaIcon(FontAwesomeIcons.telegram, size: 18),
+                label: Text(
+                  (_course.price ?? 0) > 0
+                      ? 'تفعيل الاشتراك · ${formatCoursePrice(_course.price!)}'
+                      : 'تفعيل الاشتراك',
+                  style: const TextStyle(
+                      fontFamily: 'Cairo', fontWeight: FontWeight.w800),
+                ),
+              ),
+            ),
+            // Also sold inside a bundle: link to it.
+            for (final b in CoursesRepository.bundlesWith(_course.id)) ...[
+              const SizedBox(height: 8),
+              _bundleHint(pal, b),
+            ],
+          ],
+        ],
+      ),
+    );
     return Container(
       decoration: BoxDecoration(
         color: pal.card,
@@ -879,151 +987,32 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
         border: Border.all(color: pal.border),
       ),
       clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Cover with the lecturer's photo hanging over its bottom edge.
-          LayoutBuilder(builder: (_, box) {
-            final h = (box.maxWidth * 7 / 16).clamp(120.0, 230.0);
-            return Stack(clipBehavior: Clip.none, children: [
-              SizedBox(
-                height: h,
-                width: double.infinity,
-                child: Stack(fit: StackFit.expand, children: [
-                  CourseStorageImage(
-                    path: _course.coverPath,
-                    placeholder:
-                        CoverPlaceholder(seed: _course.id, iconSize: 150),
+      child: wide
+          ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(16, 16, 0, 16),
+                child: SizedBox(
+                  width: math.min(width * 0.45, 520),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: cover,
                   ),
-                  const DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [Color(0x00000000), Color(0x4D000000)],
-                      ),
-                    ),
-                  ),
-                ]),
-              ),
-              PositionedDirectional(
-                start: 16,
-                bottom: -avatar / 2,
-                child: LecturerAvatar(
-                  dark: pal.dark,
-                  photoPath: _course.lecturerPhotoPath,
-                  name: _sc.lecturerName,
-                  size: avatar,
-                  ringColor: pal.card,
-                  ringWidth: 3,
                 ),
               ),
-            ]);
-          }),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              Expanded(child: info),
+            ])
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(start: avatar + 10),
-                  child: Row(children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(_sc.lecturerName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: pal.style(14.5, weight: FontWeight.w800)),
-                          Text(_course.stagesLabel,
-                              style: pal.style(12,
-                                  weight: FontWeight.w600, color: pal.muted)),
-                        ],
-                      ),
-                    ),
-                    _hasAccess
-                        ? pal.badge('مشترك', const Color(0xFF22A66A))
-                        : pal.badge('مقفل', const Color(0xFF94A3B8)),
-                  ]),
-                ),
-                const SizedBox(height: 14),
-                // English reads from the left, Arabic from the right.
-                SizedBox(
-                  width: double.infinity,
-                  child: Text(
-                    _course.title,
-                    textDirection: textDirectionOf(_course.title),
-                    textAlign: TextAlign.start,
-                    style: pal
-                        .style(18, weight: FontWeight.w900)
-                        .copyWith(height: 1.35),
-                  ),
-                ),
-                if (_course.description.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  SizedBox(
-                    width: double.infinity,
-                    child: Text(_course.description,
-                        textDirection: textDirectionOf(_course.description),
-                        textAlign: TextAlign.start,
-                        style: pal
-                            .style(13.5,
-                                weight: FontWeight.w500, color: pal.muted)
-                            .copyWith(height: 1.6)),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                _statsStrip(pal, voiceMs: voiceMs, pdfs: pdfs),
-                if (_canRate) ...[
-                  const SizedBox(height: 12),
-                  _rateRow(pal),
-                ],
-                if (!_hasAccess) ...[
-                  const SizedBox(height: 14),
-                  Text(
-                    _tree.items.any((i) => i.isFreePreview)
-                        ? 'يمكنك فتح المحاضرات المجانية. باقي المحاضرات تُفتح بعد الاشتراك.'
-                        : 'تُفتح المحاضرات بعد الاشتراك بالكورس.',
-                    style: pal.style(12.5, weight: FontWeight.w600),
-                  ),
-                  if (_course.offerActive) ...[
-                    const SizedBox(height: 10),
-                    _offerLine(pal),
-                  ],
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    height: 46,
-                    child: FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: CoursePalette.primary,
-                        shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(13)),
-                      ),
-                      onPressed: _showLocked,
-                      icon: const Icon(Icons.lock_open_rounded, size: 19),
-                      label: Text(
-                        (_course.price ?? 0) > 0
-                            ? 'تفعيل الاشتراك · ${formatCoursePrice(_course.price!)}'
-                            : 'تفعيل الاشتراك',
-                        style: const TextStyle(
-                            fontFamily: 'Cairo', fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                  ),
-                  // Also sold inside a bundle: link to it.
-                  for (final b
-                      in CoursesRepository.bundlesWith(_course.id)) ...[
-                    const SizedBox(height: 8),
-                    _bundleHint(pal, b),
-                  ],
-                ],
+                // The lecturer's photo hangs over the cover's bottom edge.
+                Stack(clipBehavior: Clip.none, children: [
+                  cover,
+                  PositionedDirectional(
+                      start: 16, bottom: -avatar / 2, child: photo),
+                ]),
+                info,
               ],
             ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -1154,49 +1143,6 @@ class _CourseViewScreenState extends State<CourseViewScreen> {
         rated ? 'التقييم' : 'بلا تقييم',
       ),
     ]);
-  }
-
-  /// "قيّم الكورس": five stars, saved on tap.
-  Widget _rateRow(CoursePalette pal) {
-    final mine = _sc.myRating ?? 0;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 6, 8, 6),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(14),
-        border:
-            Border.all(color: const Color(0xFFF5A623).withValues(alpha: 0.45)),
-        color: const Color(0xFFF5A623).withValues(alpha: 0.07),
-      ),
-      child: Row(children: [
-        Expanded(
-          child: Text(mine == 0 ? 'قيّم الكورس' : 'تقييمك',
-              style: pal.style(13.5, weight: FontWeight.w800)),
-        ),
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          textDirection: TextDirection.ltr,
-          children: [
-            for (var i = 1; i <= 5; i++)
-              IconButton(
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                tooltip: '$i',
-                onPressed: _savingRating ? null : () => _rate(i),
-                icon: AnimatedScale(
-                  scale: i <= mine ? 1.12 : 1,
-                  duration: const Duration(milliseconds: 160),
-                  child: Icon(
-                    i <= mine ? Icons.star_rounded : Icons.star_outline_rounded,
-                    size: 28,
-                    color: const Color(0xFFF5A623),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ]),
-    );
   }
 
   // ── List view: one folder at a time, cards like the bank topics ────────

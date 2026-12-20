@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -376,11 +378,28 @@ class _ExploreCoursesScreenState extends State<ExploreCoursesScreen> {
     if (mounted) _load();
   }
 
-  /// "الحزم": a title and a row of bundle cards that scrolls sideways.
+  /// Width of a bundle card. Phones: a single one fills the row, several
+  /// let the next one show. iPads, upright or sideways: a third wider than a
+  /// course card, never the whole row.
+  static double _bundleWidth(double content, int count) {
+    if (content < 600) {
+      return count == 1 ? math.min(content, 440) : content * 0.84;
+    }
+    final cols = _columns(content);
+    final course = (content - _gap(content) * (cols - 1)) / cols;
+    return (course * 1.35).clamp(420.0, 540.0);
+  }
+
+  /// "الحزم": a title and a row of bundle cards, centered when they all fit,
+  /// else it scrolls sideways.
   Widget _bundlesRow(CoursePalette pal, List<CourseBundle> bundles, double side,
       double content) {
     final accent = homeAccent(pal.dark);
-    final cardW = content < 600 ? content * 0.84 : 320.0;
+    final cardW = _bundleWidth(content, bundles.length);
+    final gap = _gap(content);
+    final free =
+        content - cardW * bundles.length - gap * (bundles.length - 1);
+    final edge = side + math.max(0.0, free / 2);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Padding(
         padding: EdgeInsets.symmetric(horizontal: side),
@@ -391,25 +410,34 @@ class _ExploreCoursesScreenState extends State<ExploreCoursesScreen> {
               style: pal.style(16,
                   weight: FontWeight.w700, color: pal.dark ? pal.text : _ink)),
           const SizedBox(width: 6),
-          Text('كورسات مجمّعة بسعر أقل',
-              style: pal.style(12, weight: FontWeight.w500, color: pal.muted)),
+          Flexible(
+            child: Text('كورسات مجمّعة بسعر أقل',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style:
+                    pal.style(12, weight: FontWeight.w500, color: pal.muted)),
+          ),
         ]),
       ),
       const SizedBox(height: 8),
       SizedBox(
-        height: CourseBundleCard.heightFor(context) + 6,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: EdgeInsets.fromLTRB(side, 0, side, 6),
-          itemCount: bundles.length,
-          separatorBuilder: (_, __) => const SizedBox(width: 12),
-          itemBuilder: (_, i) => SizedBox(
-            width: bundles.length == 1 ? content : cardW,
-            child: CourseBundleCard(
-              bundle: bundles[i],
-              courses: _coursesOf(bundles[i]),
-              pal: pal,
-              onTap: () => _openBundle(bundles[i]),
+        height: CourseBundleCard.heightFor(context, cardW) + 6,
+        // All tabs stay built: the covers float only while this one shows.
+        child: TickerMode(
+          enabled: _provider?.currentTab == widget.tabIndex,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: EdgeInsets.fromLTRB(edge, 0, edge, 6),
+            itemCount: bundles.length,
+            separatorBuilder: (_, __) => SizedBox(width: gap),
+            itemBuilder: (_, i) => SizedBox(
+              width: cardW,
+              child: CourseBundleCard(
+                bundle: bundles[i],
+                courses: _coursesOf(bundles[i]),
+                pal: pal,
+                onTap: () => _openBundle(bundles[i]),
+              ),
             ),
           ),
         ),

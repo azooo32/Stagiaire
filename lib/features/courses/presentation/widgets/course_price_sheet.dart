@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../../../core/services/activation_contact.dart';
 import '../../data/courses_repository.dart';
 import '../../domain/course_models.dart';
 import 'course_explore_card.dart' show formatCoursePrice, homeAccent;
 import 'course_palette.dart';
 
-/// "السعر والخصم" of one course. The owner edits the price and the
-/// minimum; the owner and the admins set a discount (as a price or a
+/// "السعر والخصم" of one course. The owner edits the price, the minimum
+/// and the Telegram account that activates it; the owner and the admins set a discount (as a price or a
 /// percentage, with an optional end date). The discount never goes under
 /// the minimum. Returns true when something was saved.
 Future<bool> showCoursePriceSheet(
@@ -52,6 +53,8 @@ class _PriceSheetState extends State<_PriceSheet> {
       text: widget.course.offerActive ? _plain(widget.course.offerPrice) : '');
   late DateTime? _endsAt =
       widget.course.offerActive ? widget.course.offerEndsAt : null;
+  late final _telegram =
+      TextEditingController(text: widget.course.activationTelegram ?? '');
   bool _saving = false;
   String? _error;
 
@@ -62,6 +65,7 @@ class _PriceSheetState extends State<_PriceSheet> {
     _list.dispose();
     _min.dispose();
     _offer.dispose();
+    _telegram.dispose();
     super.dispose();
   }
 
@@ -69,6 +73,9 @@ class _PriceSheetState extends State<_PriceSheet> {
     final t = c.text.replaceAll(',', '').trim();
     return t.isEmpty ? null : num.tryParse(t);
   }
+
+  /// The typed account (null when the field is empty).
+  String? get _telegramValue => telegramAccount(_telegram.text);
 
   num? get _listValue => _num(_list);
   num? get _minValue => _num(_min);
@@ -89,6 +96,11 @@ class _PriceSheetState extends State<_PriceSheet> {
     if (list != null && list <= 0) return 'السعر يجب أن يكون أكبر من صفر';
     if (min != null && list != null && min > list) {
       return 'الحد الأدنى أكبر من السعر';
+    }
+    if (widget.isOwner &&
+        _telegram.text.trim().isNotEmpty &&
+        _telegramValue == null) {
+      return 'حساب تيليجرام غير صحيح. اكتب المعرّف مثل @name أو الرابط t.me/name';
     }
     if (!_offerOn) return null;
     if (list == null) return 'حدّد سعر الكورس أولاً';
@@ -147,6 +159,9 @@ class _PriceSheetState extends State<_PriceSheet> {
           (offer != null && _endsAt != c.offerEndsAt);
       if (offerChanged) {
         await repo.setCourseOffer(c.id, offerPrice: offer, endsAt: _endsAt);
+      }
+      if (widget.isOwner && _telegramValue != c.activationTelegram) {
+        await repo.setActivationTelegram(c.id, _telegramValue);
       }
       if (mounted) Navigator.pop(context, true);
     } catch (e) {
@@ -330,6 +345,30 @@ class _PriceSheetState extends State<_PriceSheet> {
                   ]),
                 ),
               ],
+            ],
+            // Who activates this course (owner only).
+            if (widget.isOwner) ...[
+              const SizedBox(height: 16),
+              TextField(
+                controller: _telegram,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                textDirection: TextDirection.ltr,
+                onChanged: (_) => setState(() {}),
+                style: pal.style(16, weight: FontWeight.w600),
+                decoration: InputDecoration(
+                  labelText: 'حساب تيليجرام لتفعيل هذا الكورس',
+                  hintText: '@name',
+                  hintTextDirection: TextDirection.ltr,
+                  helperText:
+                      'زر التفعيل يفتح هذا الحساب. اتركه فارغاً للحساب الأساسي.',
+                  helperStyle: pal.style(12, color: pal.muted),
+                  helperMaxLines: 2,
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  isDense: true,
+                ),
+              ),
             ],
             if (problem != null || _error != null) ...[
               const SizedBox(height: 12),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/question.dart';
 import '../theme/colors.dart';
+import '../utils/first_word_direction.dart';
 
 /// Colour-formatted explanation text (Answer / Key Points / Other options),
 /// the same parser look as the practice question viewer, without selection.
@@ -74,7 +75,6 @@ class FormattedExplanation extends StatelessWidget {
                         line, AppColors.indigo, baseFontSize - 1.5,
                         boldPhrases: boldPhrases,
                         underlinePhrases: underlinePhrases),
-                    textAlign: TextAlign.left,
                   ),
                 );
               }).toList(),
@@ -169,7 +169,6 @@ class FormattedExplanation extends StatelessWidget {
                   isItalic: true,
                   boldPhrases: boldPhrases,
                   underlinePhrases: underlinePhrases),
-              textAlign: TextAlign.left,
             ),
           ),
         );
@@ -196,9 +195,12 @@ class FormattedExplanation extends StatelessWidget {
                         isIncorrectPrefix: true,
                         boldPhrases: boldPhrases,
                         underlinePhrases: underlinePhrases),
-                    const TextSpan(
-                      text: ' → ',
-                      style: TextStyle(
+                    TextSpan(
+                      // The arrow points the way the line reads.
+                      text: firstWordDirection(trimmedLine) == TextDirection.rtl
+                          ? ' ← '
+                          : ' → ',
+                      style: const TextStyle(
                         color: Color(0xFFEF4444),
                         fontWeight: FontWeight.bold,
                       ),
@@ -208,7 +210,6 @@ class FormattedExplanation extends StatelessWidget {
                         underlinePhrases: underlinePhrases),
                   ],
                 ),
-                textAlign: TextAlign.left,
               ),
             ),
           );
@@ -220,7 +221,6 @@ class FormattedExplanation extends StatelessWidget {
                 _parseInlineStyles(trimmedLine, textColor, baseFontSize - 1.5,
                     boldPhrases: boldPhrases,
                     underlinePhrases: underlinePhrases),
-                textAlign: TextAlign.left,
               ),
             ),
           );
@@ -232,7 +232,6 @@ class FormattedExplanation extends StatelessWidget {
             child: _text(
               _parseInlineStyles(trimmedLine, textColor, baseFontSize - 1.5,
                   boldPhrases: boldPhrases, underlinePhrases: underlinePhrases),
-              textAlign: TextAlign.left,
             ),
           ),
         );
@@ -379,7 +378,14 @@ class FormattedExplanation extends StatelessWidget {
     return ranges;
   }
 
-
-  Widget _text(TextSpan span, {TextAlign textAlign = TextAlign.left}) =>
-      Text.rich(span, textAlign: textAlign);
+  /// One line: from the right when it starts with an Arabic word (full
+  /// width, so that is the right edge of the card), else from the left.
+  Widget _text(TextSpan span) {
+    final direction = firstWordDirection(span.toPlainText());
+    final line =
+        Text.rich(span, textAlign: TextAlign.start, textDirection: direction);
+    return direction == TextDirection.rtl
+        ? SizedBox(width: double.infinity, child: line)
+        : line;
+  }
 }

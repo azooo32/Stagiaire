@@ -37,8 +37,9 @@ class Course {
   final String description;
   final String? coverPath;
 
-  /// Lecturer's photo shown in front of the cover on the explore card:
-  /// '<course_id>/lecturer.<ext>' in bucket course-pdfs. Null = initials.
+  /// Lecturer's photo on the course card and page. The database copies it
+  /// from his profile photo (users.photo_url); a course of a lecturer without
+  /// one keeps the photo uploaded for it before. Null = initials.
   final String? lecturerPhotoPath;
 
   /// First stage (courses.stage); older app builds read only this.
@@ -60,6 +61,10 @@ class Course {
   /// The discount ends then; null = until removed.
   final DateTime? offerEndsAt;
   final DateTime? publishedAt;
+
+  /// Telegram account that activates this course, set by the owner; null =
+  /// the main account (kActivationTelegram).
+  final String? activationTelegram;
   final List<String> universities;
   final int itemCount;
 
@@ -79,6 +84,7 @@ class Course {
     this.offerPrice,
     this.offerEndsAt,
     required this.publishedAt,
+    this.activationTelegram,
     required this.universities,
     required this.itemCount,
   }) : stages = stages ?? (stage.isEmpty ? const [] : [stage]);
@@ -146,6 +152,7 @@ class Course {
       offerEndsAt:
           DateTime.tryParse(j['offer_ends_at']?.toString() ?? '')?.toLocal(),
       publishedAt: DateTime.tryParse(j['published_at']?.toString() ?? ''),
+      activationTelegram: j['activation_telegram']?.toString(),
       universities: unis,
       itemCount: count,
     );
@@ -460,6 +467,33 @@ class StudentCourse {
       myRating: stars,
     );
   }
+}
+
+/// What this student sent for a course. [canComment] is false while the
+/// database has no place for an opinion yet (SQL of 2026-12-20 not run).
+class MyCourseReview {
+  final int? stars;
+  final String comment;
+  final bool canComment;
+  const MyCourseReview({this.stars, this.comment = '', this.canComment = true});
+}
+
+/// One student's rating as the owner and the course's lecturer read it.
+/// [studentName] is empty for the lecturer.
+class CourseReview {
+  final int stars;
+  final String comment;
+  final String studentName;
+  final DateTime? at;
+  const CourseReview(
+      {required this.stars, this.comment = '', this.studentName = '', this.at});
+
+  factory CourseReview.fromJson(Map<String, dynamic> j) => CourseReview(
+        stars: (j['stars'] as num?)?.toInt() ?? 0,
+        comment: j['comment']?.toString().trim() ?? '',
+        studentName: j['student_name']?.toString().trim() ?? '',
+        at: DateTime.tryParse(j['rated_at']?.toString() ?? '')?.toLocal(),
+      );
 }
 
 /// Several courses sold at one price (explore tab only). Activating it

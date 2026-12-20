@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../../core/models/question.dart';
+import '../../../../core/utils/first_word_direction.dart';
 import '../../../../core/providers/app_provider.dart';
 import '../../../../core/widgets/formatted_explanation.dart';
 import '../../../practice/presentation/screens/question_viewer_screen.dart'
@@ -735,11 +736,15 @@ class _ExamScreenState extends State<ExamScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(q.text,
-                      textAlign: TextAlign.left,
-                      style: pal
-                          .style(16, weight: FontWeight.w500)
-                          .copyWith(height: 1.65)),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Text(q.text,
+                        textAlign: TextAlign.start,
+                        textDirection: firstWordDirection(q.text),
+                        style: pal
+                            .style(16, weight: FontWeight.w500)
+                            .copyWith(height: 1.65)),
+                  ),
                   const SizedBox(height: 14),
                   for (final image in questionImages) _imageBox(pal, image),
                   for (var i = 0; i < q.options.length; i++) _option(pal, q, i),

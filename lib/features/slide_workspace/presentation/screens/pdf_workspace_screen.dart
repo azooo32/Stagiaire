@@ -27,6 +27,7 @@ import '../../../../core/widgets/app_loader.dart';
 import '../../data/slide_workspace_repository.dart';
 import '../../data/lecture_audio_joiner.dart';
 import '../../domain/entities/slide_workspace_models.dart';
+import '../../domain/utils/record_throttle.dart';
 import '../../../../core/services/pdf_sound_parser.dart';
 import '../../../../core/services/pdf_storage_service.dart';
 import '../../../../core/services/pdf_annotation_parser.dart';
@@ -2305,7 +2306,7 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
 
     final nowMs = _recordNowMs;
     // 50ms throttle for high-frequency, silky recording
-    if (nowMs - _lastRecordedViewportTimestampMs < 50) {
+    if (tooSoonToRecord(nowMs, _lastRecordedViewportTimestampMs, 50)) {
       _viewportThrottleTimer?.cancel();
       _viewportThrottleTimer = Timer(const Duration(milliseconds: 50), () {
         if (!_isRecordingLecture || !mounted) return;
@@ -3186,6 +3187,12 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
         _recordingStrokes.clear();
         _recordingPointerEvents.clear();
         _lastRecordedViewportSize = null;
+        // Nothing of an earlier recording may hold back this one.
+        _viewportThrottleTimer?.cancel();
+        _lastRecordedViewportTimestampMs = -1000;
+        _lastLaserDotRecordTimeMs = -1000;
+        _lastRecordedLaserDotPos = null;
+        _lastRecordedLaserPage = null;
 
         _recordStopwatch = Stopwatch()..start();
         // 3D boxes record their own track (pdf_3d_lecture_tracks).
@@ -3773,10 +3780,10 @@ class _PdfWorkspaceScreenState extends State<PdfWorkspaceScreen>
       if (_lastRecordedLaserDotPos != null &&
           _lastRecordedLaserPage == pageNum &&
           (roundedPos - _lastRecordedLaserDotPos!).distance < 0.5 &&
-          nowMs - _lastLaserDotRecordTimeMs < 100) {
+          tooSoonToRecord(nowMs, _lastLaserDotRecordTimeMs, 100)) {
         return;
       }
-      if (nowMs - _lastLaserDotRecordTimeMs < 30) {
+      if (tooSoonToRecord(nowMs, _lastLaserDotRecordTimeMs, 30)) {
         return;
       }
 

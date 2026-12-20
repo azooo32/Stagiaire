@@ -17,10 +17,11 @@ import '../../../core/services/supabase_service.dart';
 /// A path opens nothing by itself. To read a file the app asks for a signed
 /// URL that lives 5 minutes; Supabase checks course access before issuing it.
 ///
-/// Covers and lecturer photos are not paid content: since 2026-12-16 they go
-/// to the PUBLIC bucket `course-covers`, made small (JPEG) before upload,
-/// under a new name each time; the database then holds their public URL.
-/// The CDN serves them (cheaper) and the app keeps them on the device.
+/// Covers are not paid content: since 2026-12-16 they go to the PUBLIC
+/// bucket `course-covers`, made small (JPEG) before upload, under a new name
+/// each time; the database then holds their public URL. The CDN serves them
+/// (cheaper) and the app keeps them on the device. The lecturer's photo is
+/// his profile photo (ProfilePhotoRepository).
 class CourseStorage {
   CourseStorage._();
 
@@ -85,10 +86,6 @@ class CourseStorage {
   static Future<String> uploadCover(String courseId, File file) =>
       _uploadPublicImage(courseId, 'cover', file, maxSide: 1200);
 
-  /// Uploads a new lecturer photo (course card); returns its public URL.
-  static Future<String> uploadLecturerPhoto(String courseId, File file) =>
-      _uploadPublicImage(courseId, 'lecturer', file, maxSide: 480);
-
   /// True for a picture in the public covers bucket.
   static bool isPublicCover(String? value) =>
       value != null && value.contains('/object/public/$coversBucket/');
@@ -119,7 +116,6 @@ class CourseStorage {
   }
 
   /// Longest side at most [maxSide], JPEG quality 80, transparency on white.
-  @visibleForTesting
   static Uint8List smallJpeg((Uint8List, int) args) {
     final (data, maxSide) = args;
     final decoded = img.decodeImage(data);

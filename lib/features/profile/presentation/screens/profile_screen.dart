@@ -12,6 +12,7 @@ import '../../../reports/presentation/widgets/notification_badge_button.dart';
 import '../../../reports/presentation/screens/student_notifications_screen.dart';
 import '../../../reports/presentation/screens/supervisor_reports_screen.dart';
 import 'pen_settings_screen.dart';
+import '../widgets/profile_avatar.dart';
 import '../../../../core/constants/universities.dart';
 
 
@@ -975,44 +976,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         ),
                       ),
 
-                      // Circular initials avatar badge overlapping the curved edge
+                      // Photo (or initials) overlapping the curved edge
                       Positioned(
                         top: 0, // Center on the curved boundary
                         left: 0,
                         right: 0,
                         child: Center(
-                          child: Container(
-                            width: isTablet ? 120 : 80,
-                            height: isTablet ? 120 : 80,
-                            decoration: BoxDecoration(
-                              color: provider.isDarkTheme
-                                  ? _ProfilePalette.darkTile2
-                                  : const Color(0xFF1D1B84),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: provider.isDarkTheme
-                                    ? _ProfilePalette.darkBorder
-                                    : Colors.white,
-                                width: isTablet ? 4.5 : 3,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.08),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 4),
-                                ),
-                              ],
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              initials.toUpperCase(),
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: isTablet ? 40 : 26,
-                                fontWeight: FontWeight.w900,
-                                fontFamily: 'Cairo',
-                              ),
-                            ),
+                          child: ProfileAvatar(
+                            photoUrl: userDetails?['photo_url'] as String?,
+                            initials: initials.toUpperCase(),
+                            size: isTablet ? 120 : 80,
+                            background: provider.isDarkTheme
+                                ? _ProfilePalette.darkTile2
+                                : const Color(0xFF1D1B84),
+                            ringColor: provider.isDarkTheme
+                                ? _ProfilePalette.darkBorder
+                                : Colors.white,
+                            ringWidth: isTablet ? 4.5 : 3,
+                            isDark: provider.isDarkTheme,
+                            // Shown on their theory courses.
+                            canEdit: provider.isLecturer || provider.isOwner,
+                            onChanged: (url) => provider.refreshUserDetails({
+                              ...?provider.userDetails,
+                              'photo_url': url,
+                            }),
                           ),
                         ),
                       ),

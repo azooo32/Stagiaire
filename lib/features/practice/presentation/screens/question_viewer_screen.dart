@@ -18,6 +18,7 @@ import '../../../../core/services/supabase_service.dart';
 import '../../../../core/services/audio_cache_service.dart';
 import '../../../../core/services/image_cache_service.dart';
 import '../../../../core/services/cache_service.dart';
+import '../../../../core/utils/first_word_direction.dart';
 import '../widgets/audio_explanation_player.dart';
 import '../widgets/question_highlights.dart';
 import '../widgets/question_list_sheet.dart';
@@ -914,10 +915,10 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
     // its own literal, and if they ever disagreed, taps would land on the
     // wrong word.
     const TextAlign questionTextAlign = TextAlign.justify;
-    // Question content is authored primarily in LTR form. Keep its base
-    // direction LTR so the question is not forced to start on the right;
-    // Flutter still lays out embedded Arabic runs correctly via bidi text.
-    const TextDirection questionTextDirection = TextDirection.ltr;
+    // A question that starts with an Arabic word reads from the right, any
+    // other from the left; words of the other language inside it are laid
+    // out correctly either way (bidi text).
+    final TextDirection questionTextDirection = firstWordDirection(q.text);
     final int totalOptions = q.options.length;
 
     // Split images: question images vs explanation images
@@ -2105,13 +2106,14 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
     );
   }
 
-  Widget _buildSelectableExplanationText(
-    TextSpan span, {
-    TextAlign textAlign = TextAlign.left,
-  }) {
-    return SelectableText.rich(
+  /// One line of the explanation: from the right when it starts with an
+  /// Arabic word, else from the left.
+  Widget _buildSelectableExplanationText(TextSpan span) {
+    final direction = firstWordDirection(span.toPlainText());
+    final line = SelectableText.rich(
       span,
-      textAlign: textAlign,
+      textAlign: TextAlign.start,
+      textDirection: direction,
       onSelectionChanged: (selection, cause) {
         if (selection.isCollapsed) return;
         final plainText = span.toPlainText();
@@ -2121,6 +2123,10 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
         }
       },
     );
+    // Full width, so "from the right" is the right edge of the card.
+    return direction == TextDirection.rtl
+        ? SizedBox(width: double.infinity, child: line)
+        : line;
   }
 
   Widget _buildFormattedExplanation(String text, double baseFontSize,
@@ -2165,7 +2171,6 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                         line, AppColors.indigo, baseFontSize - 1.5,
                         boldPhrases: boldPhrases,
                         underlinePhrases: underlinePhrases),
-                    textAlign: TextAlign.left,
                   ),
                 );
               }).toList(),
@@ -2260,7 +2265,6 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                   isItalic: true,
                   boldPhrases: boldPhrases,
                   underlinePhrases: underlinePhrases),
-              textAlign: TextAlign.left,
             ),
           ),
         );
@@ -2287,9 +2291,12 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                         isIncorrectPrefix: true,
                         boldPhrases: boldPhrases,
                         underlinePhrases: underlinePhrases),
-                    const TextSpan(
-                      text: ' → ',
-                      style: TextStyle(
+                    TextSpan(
+                      // The arrow points the way the line reads.
+                      text: firstWordDirection(trimmedLine) == TextDirection.rtl
+                          ? ' ← '
+                          : ' → ',
+                      style: const TextStyle(
                         color: Color(0xFFEF4444),
                         fontWeight: FontWeight.bold,
                       ),
@@ -2299,7 +2306,6 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                         underlinePhrases: underlinePhrases),
                   ],
                 ),
-                textAlign: TextAlign.left,
               ),
             ),
           );
@@ -2311,7 +2317,6 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
                 _parseInlineStyles(trimmedLine, textColor, baseFontSize - 1.5,
                     boldPhrases: boldPhrases,
                     underlinePhrases: underlinePhrases),
-                textAlign: TextAlign.left,
               ),
             ),
           );
@@ -2323,7 +2328,6 @@ class _QuestionViewerScreenState extends State<QuestionViewerScreen> {
             child: _buildSelectableExplanationText(
               _parseInlineStyles(trimmedLine, textColor, baseFontSize - 1.5,
                   boldPhrases: boldPhrases, underlinePhrases: underlinePhrases),
-              textAlign: TextAlign.left,
             ),
           ),
         );
