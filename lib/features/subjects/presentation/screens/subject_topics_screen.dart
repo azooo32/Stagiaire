@@ -826,8 +826,9 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
   /// grouping menu, side by side at their own width. Left side (end): the
   /// "وضع وزاري" switch. On the exams page the two right buttons do nothing,
   /// so they fade out and the switch stays in place. On a narrow phone the
-  /// right pair shrinks a little; the switch keeps its size.
-  Widget _headerControls(AppProvider provider, bool isTablet) {
+  /// right pair shrinks a little; the switch keeps its size. Both sides line
+  /// up with the edges of the cards under them ([maxWidth], 20 each side).
+  Widget _headerControls(AppProvider provider, double maxWidth) {
     Widget side(Widget child) => IgnorePointer(
           ignoring: _examsMode,
           child: AnimatedOpacity(
@@ -836,12 +837,11 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
             child: child,
           ),
         );
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-      child: Center(
-        child: ConstrainedBox(
-          constraints:
-              BoxConstraints(maxWidth: isTablet ? 560 : double.infinity),
+    return Center(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
           child: Row(children: [
             Expanded(
               child: Align(
@@ -881,6 +881,8 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
     final provider = Provider.of<AppProvider>(context);
     final isTablet = MediaQuery.of(context).size.width > 600;
     final isLandscape = MediaQuery.of(context).orientation == Orientation.landscape;
+    // Width of the page's content: the buttons and the lists share it.
+    final contentWidth = isTablet && !isLandscape ? 800.0 : double.infinity;
 
     final isLocked = !provider.isSubjectUnlockedByName(widget.subjectName);
     if (isLocked) {
@@ -1165,7 +1167,7 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
           child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            _headerControls(provider, isTablet),
+            _headerControls(provider, contentWidth),
 
             // Curved Content Container
             Expanded(
@@ -1188,7 +1190,7 @@ class _SubjectTopicsScreenState extends State<SubjectTopicsScreen> {
                   ),
                 ),
                 child: Container(
-                  constraints: BoxConstraints(maxWidth: (isTablet && !isLandscape) ? 800 : double.infinity),
+                  constraints: BoxConstraints(maxWidth: contentWidth),
                   child: (_examsMode && !provider.isQuestionsLoading)
                       ? ExamsTab(subjectName: widget.subjectName)
                       : provider.isQuestionsLoading
